@@ -1,0 +1,499 @@
+import Anthropic from './vendor/anthropic.mjs';
+
+// ---------- settings ----------
+const SETTINGS_KEY = 'wh.settings';
+const DEFAULTS = { apiKey: '', model: 'claude-opus-5-5', radius: 300, autoSpeak: false };
+function loadSettings() {
+  try { return { ...DEFAULTS, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}') }; }
+  catch { return { ...DEFAULTS }; }
+}
+function saveSettings(s) { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(s)); } catch {} }
+let settings = loadSettings();
+
+// ---------- tiny helpers ----------
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const safeUrl = (u) => (/^https:\/\//.test(u || '') ? u : '#');
+
+function show(view) {
+  document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${view}`));
+  $('#nav-home').hidden = view === 'home';
+  window.scrollTo(0, 0);
+}
+
+async function fetchJSON(url, opts = {}, ms = 9000) {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), ms);
+  try {
+    const r = await fetch(url, { ...opts, signal: ctl.signal });
+    if (!r.ok) throw new Error(`${r.status} from ${new URL(url).host}`);
+    return await r.json();
+  } finally { clearTimeout(t); }
+}
+
+// ---------- geometry ----------
+const rad = (d) => (d * Math.PI) / 180;
+function distM(a, b) {
+  const R = 6371000, dLat = rad(b.lat - a.lat), dLon = rad(b.lon - a.lon);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+function bearing(a, b) {
+  const y = Math.sin(rad(b.lon - a.lon)) * Math.cos(rad(b.lat));
+  const x = Math.cos(rad(a.lat)) * Math.sin(rad(b.lat)) - Math.sin(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.cos(rad(b.lon - a.lon));
+  return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
+}
+const compass8 = (d) => ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][Math.round(d / 45) % 8];
+function relDir(b, heading) {
+  if (heading == null) return null;
+  const d = ((b - heading + 540) % 360) - 180, a = Math.abs(d);
+  if (a <= 30) return 'ahead';
+  if (a <= 70) return d > 0 ? 'ahead-right' : 'ahead-left';
+  if (a <= 110) return d > 0 ? 'right' : 'left';
+  if (a < 150) return d > 0 ? 'behind-right' : 'behind-left';
+  return 'behind';
+}
+
+// ---------- location + compass ----------
+function getPosition() {
+  return new Promise((resolve, reject) => {
+    if (!navigator.geolocation) return reject(new Error('This browser has no GPS access.'));
+    navigator.geolocation.getCurrentPosition(
+      (p) => resolve({ lat: p.coords.latitude, lon: p.coords.longitude, acc: Math.round(p.coords.accuracy) }),
+      (e) => reject(new Error(e.code === 1
+        ? 'Location permission denied. Allow it in iPhone Settings → Privacy → Location Services → Safari Websites.'
+        : 'Could not get a GPS fix. Try again in the open, away from tall buildings.')),
+      { enableHighAccuracy: true, timeout: 20000, maximumAge: 5000 });
+  });
+}
+
+let compassState = localStorage.getItem('wh.compass') || 'unknown'; // unknown | granted | denied
+async function requestCompass() {
+  // Must run inside a tap handler (iOS requirement).
+  try {
+    if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+      compassState = (await DeviceOrientationEvent.requestPermission()) === 'granted' ? 'granted' : 'denied';
+    } else {
+      compassState = 'ondeviceorientation' in window ? 'granted' : 'denied';
+    }
+  } catch { compassState = 'denied'; }
+  try { localStorage.setItem('wh.compass', compassState); } catch {}
+  return compassState;
+}
+function getHeading(ms = 1500) {
+  return new Promise((resolve) => {
+    if (compassState !== 'granted') return resolve(null);
+    let done = false;
+    const finish = (v) => {
+      if (done) return; done = true;
+      removeEventListener('deviceorientation', h); removeEventListener('deviceorientationabsolute', h);
+      resolve(v);
+    };
+    const h = (e) => {
+      const v = e.webkitCompassHeading ?? (e.absolute && e.alpha != null ? (360 - e.alpha) % 360 : null);
+      if (v != null) finish(Math.round(v));
+    };
+    addEventListener('deviceorientation', h); addEventListener('deviceorientationabsolute', h);
+    setTimeout(() => finish(null), ms);
+  });
+}
+
+// ---------- grounding sources ----------
+async function reverseGeocode(lat, lon) {
+  const u = `https://nominatim.openstreetmap.org/reverse?${new URLSearchParams({ lat, lon, format: 'jsonv2', zoom: '18', addressdetails: '1', 'accept-language': 'en' })}`;
+  const j = await fetchJSON(u);
+  const a = j.address || {};
+  return {
+    name: j.name || '',
+    street: [a.road || a.pedestrian || a.footway || a.square, a.house_number].filter(Boolean).join(' '),
+    area: a.neighbourhood || a.quarter || a.suburb || '',
+    city: a.city || a.town || a.village || a.municipality || '',
+    province: a.state || '',
+    display: j.display_name || '',
+  };
+}
+
+async function wikipediaNearby(lang, lat, lon, radius) {
+  const u = `https://${lang}.wikipedia.org/w/api.php?${new URLSearchParams({
+    action: 'query', generator: 'geosearch', ggscoord: `${lat}|${lon}`, ggsradius: String(Math.min(10000, radius * 1.5)), ggslimit: '12',
+    prop: 'extracts|coordinates|info', exintro: '1', explaintext: '1', exchars: '900', exlimit: 'max', inprop: 'url', colimit: 'max',
+    format: 'json', origin: '*',
+  })}`;
+  const j = await fetchJSON(u);
+  return Object.values(j.query?.pages || {}).map((p) => ({
+    lang, title: p.title, url: p.fullurl, text: p.extract || '',
+    lat: p.coordinates?.[0]?.lat, lon: p.coordinates?.[0]?.lon,
+  }));
+}
+
+// Rijksmonumenten (Dutch national heritage register) via Wikidata, property P359.
+async function monumentsNearby(lat, lon, radius) {
+  const q = `SELECT ?item ?itemLabel ?itemDescription ?rm ?loc ?inception ?typeLabel ?enwiki ?nlwiki WHERE {
+  SERVICE wikibase:around { ?item wdt:P625 ?loc . bd:serviceParam wikibase:center "Point(${lon} ${lat})"^^geo:wktLiteral .
+    bd:serviceParam wikibase:radius "${radius / 1000}" . bd:serviceParam wikibase:distance ?dist . }
+  ?item wdt:P359 ?rm .
+  OPTIONAL { ?item wdt:P571 ?inception }
+  OPTIONAL { ?item wdt:P31 ?type }
+  OPTIONAL { ?enwiki schema:about ?item ; schema:isPartOf <https://en.wikipedia.org/> }
+  OPTIONAL { ?nlwiki schema:about ?item ; schema:isPartOf <https://nl.wikipedia.org/> }
+  SERVICE wikibase:label { bd:serviceParam wikibase:language "en,nl". }
+} ORDER BY ?dist LIMIT 200`;
+  const j = await fetchJSON(`https://query.wikidata.org/sparql?${new URLSearchParams({ query: q, format: 'json' })}`,
+    { headers: { Accept: 'application/sparql-results+json' } }, 12000);
+  const byItem = new Map();
+  for (const r of j.results?.bindings || []) {
+    const id = r.item.value;
+    const m = /Point\(([-\d.]+) ([-\d.]+)\)/.exec(r.loc?.value || '');
+    if (!m) continue;
+    const e = byItem.get(id) || {
+      wikidata: id, name: r.itemLabel?.value, description: r.itemDescription?.value || '', rmId: r.rm.value,
+      lon: +m[1], lat: +m[2], inception: r.inception?.value?.slice(0, 4) || '', types: new Set(),
+      enwiki: r.enwiki?.value, nlwiki: r.nlwiki?.value,
+    };
+    if (r.typeLabel?.value && !/^Q\d+$/.test(r.typeLabel.value)) e.types.add(r.typeLabel.value);
+    byItem.set(id, e);
+  }
+  return [...byItem.values()].map((e) => ({ ...e, types: [...e.types].slice(0, 3) }));
+}
+
+const normUrl = (u) => { try { return decodeURIComponent(u).replace(/^http:/, 'https:').replace(/ /g, '_'); } catch { return u; } };
+
+async function gatherSources(pos, heading) {
+  const r = settings.radius;
+  const [geo, mons, en, nl] = await Promise.allSettled([
+    reverseGeocode(pos.lat, pos.lon), monumentsNearby(pos.lat, pos.lon, r),
+    wikipediaNearby('en', pos.lat, pos.lon, r), wikipediaNearby('nl', pos.lat, pos.lon, r),
+  ]);
+  const wiki = [...(en.value || []), ...(nl.value || [])];
+  const wikiByUrl = new Map(wiki.map((w) => [normUrl(w.url), w]));
+  const used = new Set();
+  const items = [];
+
+  for (const m of mons.value || []) {
+    const links = [];
+    const texts = [];
+    for (const [lang, u] of [['en', m.enwiki], ['nl', m.nlwiki]]) {
+      if (!u) continue;
+      const w = wikiByUrl.get(normUrl(u));
+      if (w) { used.add(normUrl(u)); if (w.text) texts.push(`Wikipedia (${lang}): ${w.text}`); }
+      links.push({ label: `Wikipedia (${lang}): ${m.name}`, url: u });
+    }
+    links.push({ label: `Rijksmonument ${m.rmId} — official register`, url: `https://monumentenregister.cultureelerfgoed.nl/monumenten/${encodeURIComponent(m.rmId)}` });
+    items.push({ kind: 'monument', name: m.name, lat: m.lat, lon: m.lon, rmId: m.rmId, inception: m.inception,
+      types: m.types, description: m.description, text: texts.join('\n'), links });
+  }
+  for (const w of wiki) {
+    if (used.has(normUrl(w.url)) || w.lat == null) continue;
+    items.push({ kind: 'wikipedia', name: w.title, lat: w.lat, lon: w.lon, text: `Wikipedia (${w.lang}): ${w.text}`,
+      links: [{ label: `Wikipedia (${w.lang}): ${w.title}`, url: w.url }] });
+  }
+  for (const it of items) {
+    it.dist = Math.round(distM(pos, it));
+    it.bearing = Math.round(bearing(pos, it));
+    it.rel = relDir(it.bearing, heading);
+  }
+  // Old centres have hundreds of monuments (mostly houses) within a few hundred metres.
+  // Keep the 8 nearest regardless, then up to 10 more that have a Wikipedia article.
+  items.sort((a, b) => a.dist - b.dist);
+  const nearest = items.slice(0, 8);
+  const notable = items.slice(8).filter((it) => it.text).slice(0, 10);
+  const sources = [...nearest, ...notable].sort((a, b) => a.dist - b.dist).map((it, i) => ({ ...it, id: `S${i + 1}` }));
+
+  const failed = [['address lookup', geo], ['monument register', mons], ['English Wikipedia', en], ['Dutch Wikipedia', nl]]
+    .filter(([, p]) => p.status === 'rejected').map(([n]) => n);
+  return { address: geo.value || null, sources, failed };
+}
+
+function sourcesToPrompt(ctx) {
+  const { pos, heading, address, sources } = ctx;
+  const lines = [];
+  lines.push(`USER POSITION: ${pos.lat.toFixed(5)}, ${pos.lon.toFixed(5)} (GPS accuracy ±${pos.acc} m)`);
+  lines.push(heading != null ? `FACING: ${heading}° (${compass8(heading)})` : 'FACING: unknown (no compass reading)');
+  if (address) lines.push(`ADDRESS (OpenStreetMap): ${[address.name, address.street, address.area, address.city, address.province].filter(Boolean).join(', ')}`);
+  lines.push('', 'SOURCES (nearest first):');
+  if (!sources.length) lines.push('(none found within the search radius)');
+  for (const s of sources) {
+    const where = `${s.dist} m ${compass8(s.bearing)}${s.rel ? `, ${s.rel}` : ''}`;
+    const bits = [`[${s.id}] ${s.name} — ${where}`];
+    if (s.kind === 'monument') {
+      bits.push(`  Rijksmonument no. ${s.rmId}${s.types?.length ? `; type: ${s.types.join(', ')}` : ''}${s.inception ? `; built/started: ${s.inception}` : ''}`);
+      if (s.description) bits.push(`  Wikidata: ${s.description}`);
+    }
+    if (s.text) bits.push(`  ${s.text.replace(/\s+/g, ' ').trim()}`);
+    lines.push(bits.join('\n'));
+  }
+  return lines.join('\n');
+}
+
+// ---------- Claude ----------
+const SYSTEM = `You are an accurate, engaging local guide for someone walking around the Netherlands. You write short English pieces about the place they are standing at or photographing.
+
+Rules:
+- Base specific claims (dates, names, numbers, events) only on the SOURCES given, or on well-established general history of the town or region. Never invent anecdotes, dates or people. If the sources are thin, write less rather than pad.
+- Choose the most likely subject: the nearest notable place, preferring one in the direction the user is facing when a heading is given. GPS in old centres is often off by 10-30 m.
+- If the subject is uncertain, give one short sentence in uncertainty_note and set confidence to medium or low. Otherwise uncertainty_note is an empty string.
+- article: 90-110 words, a 30-second read. Plain prose, no markdown, no headings, no lists. Open with what the user is looking at, then the most interesting history.
+- facts: 2 or 3 short, surprising facts, one sentence each, drawn from the sources.
+- source_ids: ids of the sources you actually relied on, most important first.
+- Sources in Dutch: translate the content; keep Dutch proper names.`;
+
+const CAMERA_RULES = `A photo the user just took is attached. Work out what it shows by matching it against the SOURCES, using distance and direction. Famous landmarks may be recognised from the image itself. If it is an ordinary building you cannot match with confidence, do not guess a name: describe what is visible (architectural style, likely period, gable type, materials) and name the nearest plausible candidates, with confidence low.`;
+
+const SCHEMA = {
+  type: 'object', additionalProperties: false,
+  required: ['place', 'headline', 'article', 'facts', 'confidence', 'uncertainty_note', 'source_ids'],
+  properties: {
+    place: { type: 'string', description: 'Short name of the subject, e.g. "Westerkerk, Amsterdam"' },
+    headline: { type: 'string', description: 'Engaging headline, max 10 words' },
+    article: { type: 'string' },
+    facts: { type: 'array', items: { type: 'string' } },
+    confidence: { type: 'string', enum: ['high', 'medium', 'low'] },
+    uncertainty_note: { type: 'string' },
+    source_ids: { type: 'array', items: { type: 'string' } },
+  },
+};
+
+async function writeArticle(ctx, { image, focusId } = {}) {
+  const client = new Anthropic({ apiKey: settings.apiKey, dangerouslyAllowBrowser: true, maxRetries: 1, timeout: 120000 });
+  let task = image ? CAMERA_RULES : 'Write about what is here.';
+  if (focusId) task = `The user tapped [${focusId}] in the nearby list: write about that place specifically.`;
+  const content = [];
+  if (image) content.push({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: image } });
+  content.push({ type: 'text', text: `${sourcesToPrompt(ctx)}\n\nTASK: ${task}` });
+
+  const params = {
+    model: settings.model,
+    max_tokens: 8000,
+    system: SYSTEM,
+    output_config: { effort: 'low', format: { type: 'json_schema', schema: SCHEMA } },
+    messages: [{ role: 'user', content }],
+  };
+  // Server-side refusal fallback (not available for Haiku).
+  if (settings.model !== 'claude-haiku-5-5') { params.betas = ['server-side-fallback-2026-07-01']; params.fallbacks = 'default'; }
+
+  const res = await client.beta.messages.create(params);
+  if (res.stop_reason === 'refusal') throw new Error('Claude declined to write about this request.');
+  if (res.stop_reason === 'max_tokens') throw new Error('The response was cut off. Please try again.');
+  const text = res.content.filter((b) => b.type === 'text').map((b) => b.text).join('');
+  const out = JSON.parse(text);
+  // Links come only from real sources, never from the model.
+  const byId = new Map(ctx.sources.map((s) => [s.id, s]));
+  const seen = new Set();
+  out.links = (out.source_ids || []).flatMap((id) => byId.get(id)?.links || [])
+    .filter((l) => (seen.has(l.url) ? false : seen.add(l.url)));
+  out.model = res.model;
+  return out;
+}
+
+function friendlyError(e) {
+  if (e instanceof Anthropic.AuthenticationError) return 'Your API key was rejected. Check it in Settings.';
+  if (e instanceof Anthropic.PermissionDeniedError) return 'This API key is not allowed to use that model.';
+  if (e instanceof Anthropic.RateLimitError) return 'Rate limit or spend limit reached. Wait a minute or check your Anthropic Console.';
+  if (e instanceof Anthropic.APIConnectionError) return 'No connection to Claude. Check your mobile data.';
+  if (e instanceof Anthropic.APIError) return `Claude API error (${e.status ?? '?'}): ${e.message}`;
+  return e?.message || String(e);
+}
+
+// ---------- storage (IndexedDB) ----------
+function openDB() {
+  return new Promise((res, rej) => {
+    const r = indexedDB.open('whats-here', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('history', { keyPath: 'id' });
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  });
+}
+async function store(mode, fn) {
+  const db = await openDB();
+  return new Promise((res, rej) => {
+    const t = db.transaction('history', mode); const req = fn(t.objectStore('history'));
+    t.oncomplete = () => res(req?.result); t.onerror = () => rej(t.error);
+  });
+}
+const saveEntry = (e) => store('readwrite', (s) => s.put(e));
+const allEntries = async () => ((await store('readonly', (s) => s.getAll())) || []).sort((a, b) => b.ts - a.ts);
+const deleteEntry = (id) => store('readwrite', (s) => s.delete(id));
+navigator.storage?.persist?.().catch(() => {});
+
+// ---------- speech ----------
+function unlockSpeech() { try { speechSynthesis.speak(new SpeechSynthesisUtterance('')); } catch {} }
+function speak(text) {
+  try {
+    speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    const voices = speechSynthesis.getVoices();
+    u.voice = voices.find((v) => v.lang === 'en-GB') || voices.find((v) => v.lang.startsWith('en')) || null;
+    u.lang = u.voice?.lang || 'en-GB';
+    speechSynthesis.speak(u);
+  } catch {}
+}
+
+// ---------- image ----------
+async function loadImage(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image(); img.src = url; await img.decode(); return img;
+  } finally { setTimeout(() => URL.revokeObjectURL(url), 1000); }
+}
+function resize(img, maxSide, quality) {
+  const k = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight));
+  const c = document.createElement('canvas');
+  c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
+  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', quality);
+}
+
+// ---------- rendering ----------
+function renderStatus(msg, photo) {
+  $('#view-result').innerHTML = `<div class="card">${photo ? `<img class="photo" src="${photo}" alt="">` : ''}
+    <div class="status"><div class="spinner"></div><div id="status-text">${esc(msg)}</div></div></div>`;
+  show('result');
+}
+const setStatus = (msg) => { const el = $('#status-text'); if (el) el.textContent = msg; };
+
+function renderError(msg) {
+  $('#view-result').innerHTML = `<div class="card"><p class="error">${esc(msg)}</p>
+    <div class="row"><button class="btn" id="err-home">Back</button>
+    ${/Settings/.test(msg) ? '<button class="btn primary" id="err-settings">Open Settings</button>' : ''}</div></div>`;
+  $('#err-home').onclick = () => show('home');
+  $('#err-settings')?.addEventListener('click', () => openSettings());
+  show('result');
+}
+
+function renderArticle(entry, { live } = {}) {
+  const a = entry.article;
+  const when = new Date(entry.ts).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' });
+  const meta = [when, `±${entry.pos.acc} m`, entry.heading != null ? `facing ${compass8(entry.heading)}` : null,
+    `<span class="conf-${esc(a.confidence)}">${esc(a.confidence)} confidence</span>`].filter(Boolean).join(' · ');
+  const nearby = (entry.nearby || []).filter((n) => !(a.source_ids || []).slice(0, 1).includes(n.id));
+  $('#view-result').innerHTML = `<article class="card">
+    ${entry.thumb ? `<img class="photo" src="${entry.thumb}" alt="">` : ''}
+    <p class="place">${esc(a.place)}</p>
+    <h2>${esc(a.headline)}</h2>
+    <div class="meta">${meta}</div>
+    ${a.uncertainty_note ? `<p class="note">${esc(a.uncertainty_note)}</p>` : ''}
+    <p class="article">${esc(a.article)}</p>
+    ${a.facts?.length ? `<ul class="facts">${a.facts.map((f) => `<li>${esc(f)}</li>`).join('')}</ul>` : ''}
+    <div class="row"><button class="btn" id="btn-listen">🔊 Listen</button>
+      <a class="btn" href="https://www.openstreetmap.org/?mlat=${entry.pos.lat}&mlon=${entry.pos.lon}#map=18/${entry.pos.lat}/${entry.pos.lon}" target="_blank" rel="noopener">Map</a>
+      ${live ? '' : '<button class="btn" id="btn-delete">Delete</button>'}</div>
+    ${a.links?.length ? `<h3>Read more</h3><div class="links">${a.links.map((l) => `<a href="${esc(safeUrl(l.url))}" target="_blank" rel="noopener">${esc(l.label)} ↗</a>`).join('')}</div>` : ''}
+    ${live && nearby.length ? `<h3>Not it? Nearby</h3><div class="nearby">${nearby.slice(0, 8).map((n) =>
+      `<button data-id="${esc(n.id)}">${esc(n.name)} <span>· ${n.dist} m ${compass8(n.bearing)}${n.rel ? ` (${esc(n.rel)})` : ''}</span></button>`).join('')}</div>` : ''}
+    <p class="small">Saved ✓ · written by ${esc(a.model || '')} from Wikipedia, Wikidata and the Dutch monument register. Check the links for details.</p>
+  </article>`;
+  $('#btn-listen').onclick = () => speak(`${a.headline}. ${a.article} ${(a.facts || []).join(' ')}`);
+  $('#btn-delete')?.addEventListener('click', async () => { await deleteEntry(entry.id); openHistory(); });
+  document.querySelectorAll('.nearby button').forEach((b) => (b.onclick = () => runFocus(b.dataset.id)));
+  show('result');
+}
+
+// ---------- flows ----------
+let lastCtx = null; // reused when the user taps a nearby place
+let busy = false;
+
+function needKey() {
+  if (settings.apiKey) return false;
+  openSettings('Add your Anthropic API key first.');
+  return true;
+}
+
+async function produce(ctx, opts, thumb) {
+  setStatus(`Writing (${ctx.sources.length} sources found)…`);
+  const article = await writeArticle(ctx, opts);
+  const entry = {
+    id: `${Date.now()}`, ts: Date.now(), mode: opts.image ? 'camera' : 'here', pos: ctx.pos, heading: ctx.heading,
+    address: ctx.address, thumb: thumb || null, article,
+    nearby: ctx.sources.map(({ id, name, dist, bearing, rel }) => ({ id, name, dist, bearing, rel })),
+  };
+  try { await saveEntry(entry); } catch (e) { console.warn('save failed', e); }
+  renderArticle(entry, { live: true });
+  if (settings.autoSpeak) speak(`${article.headline}. ${article.article}`);
+}
+
+async function locate(statusPhoto) {
+  renderStatus('Getting your location…', statusPhoto);
+  const [pos, heading] = await Promise.all([getPosition(), getHeading()]);
+  setStatus(`Looking up history near you (±${pos.acc} m)…`);
+  const g = await gatherSources(pos, heading);
+  if (g.failed.length === 4) throw new Error('Could not reach any data source. Check your mobile data.');
+  return { pos, heading, ...g };
+}
+
+async function runHere() {
+  if (busy || needKey()) return;
+  busy = true;
+  if (settings.autoSpeak) unlockSpeech();
+  if (compassState === 'unknown') await requestCompass();
+  try {
+    const ctx = await locate();
+    lastCtx = ctx;
+    await produce(ctx, {});
+  } catch (e) { renderError(friendlyError(e)); } finally { busy = false; }
+}
+
+async function runCamera(file) {
+  if (busy || !file) return;
+  busy = true;
+  try {
+    const img = await loadImage(file);
+    const thumb = resize(img, 480, 0.7);
+    const full = resize(img, 1280, 0.82).split(',')[1];
+    const ctx = await locate(thumb);
+    lastCtx = ctx;
+    await produce(ctx, { image: full }, thumb);
+  } catch (e) { renderError(friendlyError(e)); } finally { busy = false; $('#cam-input').value = ''; }
+}
+
+async function runFocus(id) {
+  if (busy || !lastCtx) return;
+  busy = true;
+  if (settings.autoSpeak) unlockSpeech();
+  try {
+    renderStatus('Writing…');
+    await produce(lastCtx, { focusId: id });
+  } catch (e) { renderError(friendlyError(e)); } finally { busy = false; }
+}
+
+async function openHistory() {
+  const list = await allEntries().catch(() => []);
+  $('#history-list').innerHTML = list.length ? list.map((e) => `<button class="hist" data-id="${esc(e.id)}">
+      ${e.thumb ? `<img src="${e.thumb}" alt="">` : '<div class="ph"></div>'}
+      <div><b>${esc(e.article.headline)}</b><span>${esc(e.article.place)} · ${new Date(e.ts).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}</span></div>
+    </button>`).join('') : '<p class="hint">Nothing saved yet. Every article you get is saved here automatically.</p>';
+  document.querySelectorAll('.hist').forEach((b) => (b.onclick = () => renderArticle(list.find((e) => e.id === b.dataset.id))));
+  show('history');
+}
+
+function openSettings(msg = '') {
+  $('#set-key').value = settings.apiKey;
+  $('#set-model').value = settings.model;
+  $('#set-radius').value = String(settings.radius);
+  $('#set-speak').checked = settings.autoSpeak;
+  $('#settings-msg').textContent = msg;
+  $('#btn-compass').textContent = compassState === 'granted' ? 'Compass enabled ✓' : 'Enable compass';
+  show('settings');
+}
+
+// ---------- wiring ----------
+$('#btn-here').onclick = runHere;
+$('#btn-cam').onclick = () => { if (!busy && !needKey()) $('#cam-input').click(); };
+$('#cam-input').onchange = (e) => runCamera(e.target.files?.[0]);
+$('#nav-home').onclick = () => show('home');
+$('#nav-history').onclick = openHistory;
+$('#nav-settings').onclick = () => openSettings();
+$('#btn-compass').onclick = async () => { await requestCompass(); openSettings(compassState === 'granted' ? 'Compass enabled.' : 'Compass not available or denied.'); };
+$('#btn-save-settings').onclick = () => {
+  settings = { apiKey: $('#set-key').value.trim(), model: $('#set-model').value, radius: +$('#set-radius').value, autoSpeak: $('#set-speak').checked };
+  saveSettings(settings);
+  $('#settings-msg').textContent = 'Saved.';
+  $('#home-hint').textContent = settings.apiKey ? '' : 'First time? Open Settings and paste your Anthropic API key.';
+  setTimeout(() => show('home'), 400);
+};
+$('#btn-export').onclick = async () => {
+  const data = JSON.stringify(await allEntries(), null, 2);
+  const file = new File([data], `whats-here-${new Date().toISOString().slice(0, 10)}.json`, { type: 'application/json' });
+  if (navigator.canShare?.({ files: [file] })) { navigator.share({ files: [file] }).catch(() => {}); return; }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; a.click();
+};
+if (!settings.apiKey) $('#home-hint').textContent = 'First time? Open Settings and paste your Anthropic API key.';
+if ('speechSynthesis' in window) speechSynthesis.getVoices();
