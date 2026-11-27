@@ -42,6 +42,13 @@
     .spinner { width: 22px; height: 22px; border-radius: 50%; border: 3px solid var(--line); border-top-color: var(--accent); animation: spin .8s linear infinite; flex: none; }
     @keyframes spin { to { transform: rotate(360deg); } }
     .photo { width: 100%; border-radius: 12px; display: block; margin-bottom: 12px; max-height: 260px; object-fit: cover; }
+    .ref { margin: 0 0 12px; }
+    .ref img { width: 100%; max-height: 300px; object-fit: cover; border-radius: 12px; display: block; background: var(--line); }
+    figcaption { font-size: 12px; color: var(--muted); margin-top: 4px; }
+    figcaption a { color: var(--muted); }
+    .strip { display: flex; gap: 10px; margin: 0 0 12px; }
+    .strip figure { margin: 0; flex: 1; min-width: 0; }
+    .strip img { width: 100%; height: 110px; object-fit: cover; border-radius: 10px; display: block; background: var(--line); }
     .place { color: var(--accent); font-size: 13px; text-transform: uppercase; letter-spacing: .6px; font-weight: 650; margin: 0; }
     h2 { font-size: 23px; line-height: 1.25; margin: 4px 0 6px; }
     .meta { color: var(--muted); font-size: 13px; margin-bottom: 10px; }
@@ -129,6 +136,6 @@
     </div>
   </section>
 
-  <script type="module" src="app.js"></script>
+  <script type="module" src="app.js?v=2"></script>
 </body>
 </html>

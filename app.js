@@ -116,23 +116,25 @@ async function reverseGeocode(lat, lon) {
 async function wikipediaNearby(lang, lat, lon, radius) {
   const u = `https://${lang}.wikipedia.org/w/api.php?${new URLSearchParams({
     action: 'query', generator: 'geosearch', ggscoord: `${lat}|${lon}`, ggsradius: String(Math.min(10000, radius * 1.5)), ggslimit: '12',
-    prop: 'extracts|coordinates|info', exintro: '1', explaintext: '1', exchars: '900', exlimit: 'max', inprop: 'url', colimit: 'max',
+    prop: 'extracts|coordinates|info|pageimages', piprop: 'thumbnail|name', pithumbsize: '960', exintro: '1', explaintext: '1', exchars: '900', exlimit: 'max', inprop: 'url', colimit: 'max',
     format: 'json', origin: '*',
   })}`;
   const j = await fetchJSON(u);
   return Object.values(j.query?.pages || {}).map((p) => ({
     lang, title: p.title, url: p.fullurl, text: p.extract || '',
     lat: p.coordinates?.[0]?.lat, lon: p.coordinates?.[0]?.lon,
+    image: p.thumbnail?.source ? { src: p.thumbnail.source, page: `https://${lang}.wikipedia.org/wiki/File:${encodeURIComponent(p.pageimage || '')}` } : null,
   }));
 }
 
 // Rijksmonumenten (Dutch national heritage register) via Wikidata, property P359.
 async function monumentsNearby(lat, lon, radius) {
-  const q = `SELECT ?item ?itemLabel ?itemDescription ?rm ?loc ?inception ?typeLabel ?enwiki ?nlwiki WHERE {
+  const q = `SELECT ?item ?itemLabel ?itemDescription ?rm ?loc ?inception ?typeLabel ?enwiki ?nlwiki ?image WHERE {
   SERVICE wikibase:around { ?item wdt:P625 ?loc . bd:serviceParam wikibase:center "Point(${lon} ${lat})"^^geo:wktLiteral .
     bd:serviceParam wikibase:radius "${radius / 1000}" . bd:serviceParam wikibase:distance ?dist . }
   ?item wdt:P359 ?rm .
   OPTIONAL { ?item wdt:P571 ?inception }
+  OPTIONAL { ?item wdt:P18 ?image }
   OPTIONAL { ?item wdt:P31 ?type }
   OPTIONAL { ?enwiki schema:about ?item ; schema:isPartOf <https://en.wikipedia.org/> }
   OPTIONAL { ?nlwiki schema:about ?item ; schema:isPartOf <https://nl.wikipedia.org/> }
@@ -148,12 +150,20 @@ async function monumentsNearby(lat, lon, radius) {
     const e = byItem.get(id) || {
       wikidata: id, name: r.itemLabel?.value, description: r.itemDescription?.value || '', rmId: r.rm.value,
       lon: +m[1], lat: +m[2], inception: r.inception?.value?.slice(0, 4) || '', types: new Set(),
-      enwiki: r.enwiki?.value, nlwiki: r.nlwiki?.value,
+      enwiki: r.enwiki?.value, nlwiki: r.nlwiki?.value, image: commonsImage(r.image?.value),
     };
     if (r.typeLabel?.value && !/^Q\d+$/.test(r.typeLabel.value)) e.types.add(r.typeLabel.value);
     byItem.set(id, e);
   }
   return [...byItem.values()].map((e) => ({ ...e, types: [...e.types].slice(0, 3) }));
+}
+
+// Wikidata gives http://commons.wikimedia.org/wiki/Special:FilePath/<file>; ask for a 960px rendition.
+function commonsImage(v) {
+  if (!v) return null;
+  const file = decodeURIComponent(v.split('/').pop());
+  return { src: `https://commons.wikimedia.org/wiki/Special:FilePath/${encodeURIComponent(file)}?width=960`,
+    page: `https://commons.wikimedia.org/wiki/File:${encodeURIComponent(file.replace(/ /g, '_'))}` };
 }
 
 const normUrl = (u) => { try { return decodeURIComponent(u).replace(/^http:/, 'https:').replace(/ /g, '_'); } catch { return u; } };
@@ -172,19 +182,20 @@ async function gatherSources(pos, heading) {
   for (const m of mons.value || []) {
     const links = [];
     const texts = [];
+    let image = m.image;
     for (const [lang, u] of [['en', m.enwiki], ['nl', m.nlwiki]]) {
       if (!u) continue;
       const w = wikiByUrl.get(normUrl(u));
-      if (w) { used.add(normUrl(u)); if (w.text) texts.push(`Wikipedia (${lang}): ${w.text}`); }
+      if (w) { used.add(normUrl(u)); if (w.text) texts.push(`Wikipedia (${lang}): ${w.text}`); image ||= w.image; }
       links.push({ label: `Wikipedia (${lang}): ${m.name}`, url: u });
     }
     links.push({ label: `Rijksmonument ${m.rmId} — official register`, url: `https://monumentenregister.cultureelerfgoed.nl/monumenten/${encodeURIComponent(m.rmId)}` });
     items.push({ kind: 'monument', name: m.name, lat: m.lat, lon: m.lon, rmId: m.rmId, inception: m.inception,
-      types: m.types, description: m.description, text: texts.join('\n'), links });
+      types: m.types, description: m.description, text: texts.join('\n'), links, image });
   }
   for (const w of wiki) {
     if (used.has(normUrl(w.url)) || w.lat == null) continue;
-    items.push({ kind: 'wikipedia', name: w.title, lat: w.lat, lon: w.lon, text: `Wikipedia (${w.lang}): ${w.text}`,
+    items.push({ kind: 'wikipedia', name: w.title, lat: w.lat, lon: w.lon, text: `Wikipedia (${w.lang}): ${w.text}`, image: w.image,
       links: [{ label: `Wikipedia (${w.lang}): ${w.title}`, url: w.url }] });
   }
   for (const it of items) {
@@ -281,6 +292,11 @@ async function writeArticle(ctx, { image, focusId } = {}) {
   const seen = new Set();
   out.links = (out.source_ids || []).flatMap((id) => byId.get(id)?.links || [])
     .filter((l) => (seen.has(l.url) ? false : seen.add(l.url)));
+  // Photos of the places the article is about, from Wikimedia Commons / Wikipedia (never generated).
+  const seenImg = new Set();
+  out.images = (out.source_ids || []).map((id) => byId.get(id)).filter((s) => s?.image)
+    .filter((s) => (seenImg.has(s.image.src) ? false : seenImg.add(s.image.src)))
+    .slice(0, 3).map((s) => ({ src: s.image.src, page: s.image.page, caption: s.name }));
   out.model = res.model;
   return out;
 }
@@ -366,13 +382,16 @@ function renderArticle(entry, { live } = {}) {
     `<span class="conf-${esc(a.confidence)}">${esc(a.confidence)} confidence</span>`].filter(Boolean).join(' · ');
   const nearby = (entry.nearby || []).filter((n) => !(a.source_ids || []).slice(0, 1).includes(n.id));
   $('#view-result').innerHTML = `<article class="card">
-    ${entry.thumb ? `<img class="photo" src="${entry.thumb}" alt="">` : ''}
+    ${entry.thumb ? `<img class="photo" src="${entry.thumb}" alt="Your photo">` : ''}
+    ${a.images?.length ? `<figure class="ref"><img src="${esc(safeUrl(a.images[0].src))}" alt="${esc(a.images[0].caption)}" onerror="this.parentElement.remove()">
+      <figcaption>${entry.thumb ? 'Reference photo: ' : ''}${esc(a.images[0].caption)} · <a href="${esc(safeUrl(a.images[0].page))}" target="_blank" rel="noopener">Wikimedia</a></figcaption></figure>` : ''}
     <p class="place">${esc(a.place)}</p>
     <h2>${esc(a.headline)}</h2>
     <div class="meta">${meta}</div>
     ${a.uncertainty_note ? `<p class="note">${esc(a.uncertainty_note)}</p>` : ''}
     <p class="article">${esc(a.article)}</p>
     ${a.facts?.length ? `<ul class="facts">${a.facts.map((f) => `<li>${esc(f)}</li>`).join('')}</ul>` : ''}
+    ${a.images?.length > 1 ? `<div class="strip">${a.images.slice(1).map((im) => `<figure><a href="${esc(safeUrl(im.page))}" target="_blank" rel="noopener"><img src="${esc(safeUrl(im.src))}" alt="${esc(im.caption)}" loading="lazy" onerror="this.closest('figure').remove()"></a><figcaption>${esc(im.caption)}</figcaption></figure>`).join('')}</div>` : ''}
     <div class="row"><button class="btn" id="btn-listen">🔊 Listen</button>
       <a class="btn" href="https://www.openstreetmap.org/?mlat=${entry.pos.lat}&mlon=${entry.pos.lon}#map=18/${entry.pos.lat}/${entry.pos.lon}" target="_blank" rel="noopener">Map</a>
       ${live ? '' : '<button class="btn" id="btn-delete">Delete</button>'}</div>
@@ -457,7 +476,7 @@ async function runFocus(id) {
 async function openHistory() {
   const list = await allEntries().catch(() => []);
   $('#history-list').innerHTML = list.length ? list.map((e) => `<button class="hist" data-id="${esc(e.id)}">
-      ${e.thumb ? `<img src="${e.thumb}" alt="">` : '<div class="ph"></div>'}
+      ${e.thumb ? `<img src="${e.thumb}" alt="">` : e.article.images?.[0] ? `<img src="${esc(safeUrl(e.article.images[0].src))}" alt="" loading="lazy">` : '<div class="ph"></div>'}
       <div><b>${esc(e.article.headline)}</b><span>${esc(e.article.place)} · ${new Date(e.ts).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}</span></div>
     </button>`).join('') : '<p class="hint">Nothing saved yet. Every article you get is saved here automatically.</p>';
   document.querySelectorAll('.hist').forEach((b) => (b.onclick = () => renderArticle(list.find((e) => e.id === b.dataset.id))));

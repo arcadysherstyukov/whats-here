@@ -9,7 +9,8 @@ A personal iPhone web app. Tap **What's here** for a 30-second article about the
    - The Rijksmonumenten register, through Wikidata (property P359)
    - English and Dutch Wikipedia articles near your position
 3. Claude writes an article of about 100 words from those facts. The "Read more" links are taken from the real sources, never from what Claude writes.
-4. "Not it? Nearby" lists the other places it found. Tap one to get an article about that place instead (GPS can be off by 10–30 m).
+4. Each article shows a real photo of the place: the Wikidata image (P18) or the Wikipedia lead image, both from Wikimedia Commons. Camera articles show it as a reference photo next to yours, so you can check the match. If no photo exists, none is shown; images are never generated.
+5. "Not it? Nearby" lists the other places it found. Tap one to get an article about that place instead (GPS can be off by 10–30 m).
 
 ## Setup (one time)
 1. **API key:** in console.anthropic.com create a separate key for this app. Under Limits, set a monthly spend limit (for example $10).
