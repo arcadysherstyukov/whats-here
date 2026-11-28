@@ -10,7 +10,8 @@ A personal iPhone web app. Tap **What's here** for a 30-second article about the
    - English and Dutch Wikipedia articles near your position
 3. Claude writes an article of about 100 words from those facts. The "Read more" links are taken from the real sources, never from what Claude writes.
 4. Each article shows a real photo of the place: the Wikidata image (P18) or the Wikipedia lead image, both from Wikimedia Commons. Camera articles show it as a reference photo next to yours, so you can check the match. If no photo exists, none is shown; images are never generated.
-5. "Not it? Nearby" lists the other places it found. Tap one to get an article about that place instead (GPS can be off by 10–30 m).
+5. Under each article there is an "Ask about this place" box for follow-up questions, like a chat with Claude. Answers use the article's sources, and Claude can search the web for current things such as opening hours or tickets (cited links shown under the answer). Conversations are saved with the article.
+6. "Not it? Nearby" lists the other places it found. Tap one to get an article about that place instead (GPS can be off by 10–30 m).
 
 ## Setup (one time)
 1. **API key:** in console.anthropic.com create a separate key for this app. Under Limits, set a monthly spend limit (for example $10).

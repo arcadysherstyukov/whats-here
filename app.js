@@ -395,6 +395,16 @@ function renderArticle(entry, { live } = {}) {
     <div class="row"><button class="btn" id="btn-listen">🔊 Listen</button>
       <a class="btn" href="https://www.openstreetmap.org/?mlat=${entry.pos.lat}&mlon=${entry.pos.lon}#map=18/${entry.pos.lat}/${entry.pos.lon}" target="_blank" rel="noopener">Map</a>
       ${live ? '' : '<button class="btn" id="btn-delete">Delete</button>'}</div>
+    <section class="chat">
+      <h3>Ask about this place</h3>
+      <div id="chat-log"></div>
+      <div class="chips" id="chat-chips">${['Tell me more', 'Who lived or worked here?', 'What should I look out for?']
+        .map((q) => `<button type="button">${esc(q)}</button>`).join('')}</div>
+      <form id="chat-form" class="chat-form">
+        <textarea id="chat-input" rows="1" placeholder="Ask a question…" enterkeyhint="send"></textarea>
+        <button class="btn primary" type="submit" id="chat-send" aria-label="Send">↑</button>
+      </form>
+    </section>
     ${a.links?.length ? `<h3>Read more</h3><div class="links">${a.links.map((l) => `<a href="${esc(safeUrl(l.url))}" target="_blank" rel="noopener">${esc(l.label)} ↗</a>`).join('')}</div>` : ''}
     ${live && nearby.length ? `<h3>Not it? Nearby</h3><div class="nearby">${nearby.slice(0, 8).map((n) =>
       `<button data-id="${esc(n.id)}">${esc(n.name)} <span>· ${n.dist} m ${compass8(n.bearing)}${n.rel ? ` (${esc(n.rel)})` : ''}</span></button>`).join('')}</div>` : ''}
@@ -403,7 +413,110 @@ function renderArticle(entry, { live } = {}) {
   $('#btn-listen').onclick = () => speak(`${a.headline}. ${a.article} ${(a.facts || []).join(' ')}`);
   $('#btn-delete')?.addEventListener('click', async () => { await deleteEntry(entry.id); openHistory(); });
   document.querySelectorAll('.nearby button').forEach((b) => (b.onclick = () => runFocus(b.dataset.id)));
+  setupChat(entry);
   show('result');
+}
+
+// ---------- follow-up chat ----------
+const CHAT_SYSTEM = `You are the same local guide, now answering the walker's follow-up questions about the place in the article below. They are standing there right now, reading on their phone.
+- Answer in English and keep it short: usually under 150 words, unless they ask for more detail.
+- Use the SOURCES and the article first, plus well-established general knowledge. Use web search for anything current (opening hours, tickets, events, food nearby) or for details the sources lack.
+- Never invent facts, dates, names or quotes. If you can't find something, say so plainly.
+- Don't narrate your searching. Plain text: short paragraphs, "- " bullets and **bold** sparingly; no headings or tables.`;
+
+function chatSystem(entry) {
+  const a = entry.article;
+  const when = new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+  return `${CHAT_SYSTEM}\n\nToday is ${when}.\n\n${entry.context || `PLACE: ${a.place}`}\n\nARTICLE YOU WROTE EARLIER:\n${a.headline}\n${a.article}\nFacts: ${(a.facts || []).join(' ')}`;
+}
+
+function md(t) {
+  return esc(t).trim().split(/\n{2,}/).map((b) => {
+    const lines = b.split('\n');
+    if (lines.every((l) => /^\s*[-•*] /.test(l))) return `<ul>${lines.map((l) => `<li>${l.replace(/^\s*[-•*] /, '')}</li>`).join('')}</ul>`;
+    return `<p>${lines.join('<br>')}</p>`;
+  }).join('').replace(/\*\*(.+?)\*\*/g, '<b>$1</b>');
+}
+
+async function askFollowUp(entry, onText) {
+  const client = new Anthropic({ apiKey: settings.apiKey, dangerouslyAllowBrowser: true, maxRetries: 1, timeout: 120000 });
+  const messages = entry.chat.map((m) => ({ role: m.role, content: m.text }));
+  const base = { model: settings.model, max_tokens: 16000, system: chatSystem(entry), output_config: { effort: 'low' } };
+  if (settings.model !== 'claude-haiku-5-5') { base.betas = ['server-side-fallback-2026-07-01']; base.fallbacks = 'default'; }
+  let tools = [{ type: 'web_search_20260209', name: 'web_search', max_uses: 3,
+    user_location: { type: 'approximate', country: 'NL', timezone: 'Europe/Amsterdam', ...(entry.address?.city ? { city: entry.address.city } : {}) } }];
+  let text = '';
+  const links = new Map();
+  for (let i = 0; i < 4; i++) {
+    const stream = client.beta.messages.stream({ ...base, messages, ...(tools ? { tools } : {}) });
+    stream.on('text', (t) => { text += t; onText(text); });
+    let msg;
+    try { msg = await stream.finalMessage(); }
+    catch (e) {
+      // If web search isn't enabled for this API key, answer without it.
+      if (tools && !text && e instanceof Anthropic.BadRequestError && /web_search|tool/i.test(e.message)) { tools = null; continue; }
+      throw e;
+    }
+    for (const b of msg.content) if (b.type === 'text') for (const c of b.citations || []) if (c.url) links.set(c.url, c.title || c.url);
+    if (msg.stop_reason === 'pause_turn') { messages.push({ role: 'assistant', content: msg.content }); continue; }
+    if (msg.stop_reason === 'refusal' && !text) throw new Error('Claude declined to answer that question.');
+    break;
+  }
+  return { text: text.trim(), links: [...links].slice(0, 5).map(([url, title]) => ({ url, title })) };
+}
+
+function bubble(m) {
+  if (m.role === 'user') return `<div class="msg user">${esc(m.text)}</div>`;
+  return `<div class="msg bot">${md(m.text)}${m.links?.length ? `<div class="msg-links">${m.links.map((l) =>
+    `<a href="${esc(safeUrl(l.url))}" target="_blank" rel="noopener">${esc(l.title)} ↗</a>`).join('')}</div>` : ''}
+    <button type="button" class="msg-listen">🔊 Listen</button></div>`;
+}
+
+function setupChat(entry) {
+  entry.chat ||= [];
+  const log = $('#chat-log'), form = $('#chat-form'), input = $('#chat-input'), send = $('#chat-send'), chips = $('#chat-chips');
+  let asking = false;
+  const draw = () => {
+    log.innerHTML = entry.chat.map(bubble).join('');
+    log.querySelectorAll('.msg.bot .msg-listen').forEach((b, i) => {
+      const bots = entry.chat.filter((m) => m.role === 'assistant');
+      b.onclick = () => speak(bots[i].text.replace(/\*\*/g, ''));
+    });
+    chips.hidden = entry.chat.length > 0;
+  };
+  const grow = () => { input.style.height = 'auto'; input.style.height = `${Math.min(input.scrollHeight, 140)}px`; };
+  input.oninput = grow;
+  const ask = async (q) => {
+    q = q.trim();
+    if (!q || asking) return;
+    if (needKey()) return;
+    if (settings.autoSpeak) unlockSpeech();
+    asking = true; send.disabled = true; input.value = ''; grow(); input.blur();
+    entry.chat.push({ role: 'user', text: q });
+    draw();
+    log.insertAdjacentHTML('beforeend', '<div class="msg bot pending"><div class="spinner"></div></div>');
+    const pending = log.lastElementChild;
+    pending.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    try {
+      const ans = await askFollowUp(entry, (t) => { pending.innerHTML = md(t); });
+      entry.chat.push({ role: 'assistant', text: ans.text || '(no answer)', links: ans.links });
+      if (settings.autoSpeak) speak(ans.text.replace(/\*\*/g, ''));
+    } catch (e) {
+      entry.chat.pop(); // drop the unanswered question so the conversation stays valid
+      input.value = q; grow();
+      draw();
+      log.insertAdjacentHTML('beforeend', `<p class="error">${esc(friendlyError(e))}</p>`);
+      asking = false; send.disabled = false;
+      return;
+    }
+    draw();
+    log.lastElementChild?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    try { await saveEntry(entry); } catch (e) { console.warn('save failed', e); }
+    asking = false; send.disabled = false;
+  };
+  form.onsubmit = (e) => { e.preventDefault(); ask(input.value); };
+  chips.querySelectorAll('button').forEach((b) => (b.onclick = () => ask(b.textContent)));
+  draw();
 }
 
 // ---------- flows ----------
@@ -421,7 +534,7 @@ async function produce(ctx, opts, thumb) {
   const article = await writeArticle(ctx, opts);
   const entry = {
     id: `${Date.now()}`, ts: Date.now(), mode: opts.image ? 'camera' : 'here', pos: ctx.pos, heading: ctx.heading,
-    address: ctx.address, thumb: thumb || null, article,
+    address: ctx.address, thumb: thumb || null, article, context: sourcesToPrompt(ctx), chat: [],
     nearby: ctx.sources.map(({ id, name, dist, bearing, rel }) => ({ id, name, dist, bearing, rel })),
   };
   try { await saveEntry(entry); } catch (e) { console.warn('save failed', e); }
