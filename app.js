@@ -1,4 +1,6 @@
 import Anthropic from './vendor/anthropic.mjs';
+import { renderMap, fitMap } from './map.js?v=4';
+import { loadSyncCfg, saveSyncCfg, syncConfigured, syncNow, addTombstone } from './sync.js?v=4';
 
 // ---------- settings ----------
 const SETTINGS_KEY = 'wh.settings';
@@ -325,9 +327,45 @@ async function store(mode, fn) {
     t.oncomplete = () => res(req?.result); t.onerror = () => rej(t.error);
   });
 }
-const saveEntry = (e) => store('readwrite', (s) => s.put(e));
+const putRaw = (e) => store('readwrite', (s) => s.put(e));
+const removeRaw = (id) => store('readwrite', (s) => s.delete(id));
 const allEntries = async () => ((await store('readonly', (s) => s.getAll())) || []).sort((a, b) => b.ts - a.ts);
-const deleteEntry = (id) => store('readwrite', (s) => s.delete(id));
+// Local edits are marked dirty so the next sync uploads them.
+const saveEntry = async (e) => { e._dirty = true; await putRaw(e); scheduleSync(); };
+const deleteEntry = async (id) => { await removeRaw(id); addTombstone(id); scheduleSync(); };
+const syncDb = { getAll: allEntries, putSynced: (e) => putRaw({ ...e, _dirty: false }), removeLocal: removeRaw };
+
+// ---------- sync ----------
+let syncTimer = null;
+let syncState = { status: 'idle', msg: '' };
+function scheduleSync(delay = 1500) {
+  if (!syncConfigured()) return;
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(runSync, delay);
+}
+async function runSync() {
+  if (!syncConfigured() || !navigator.onLine) return;
+  syncState = { status: 'busy', msg: 'Syncing…' }; drawSyncStatus();
+  try {
+    const n = await syncNow(syncDb);
+    syncState = { status: 'ok', msg: '' };
+    if ((n.down || n.deleted) && $('#view-history').classList.contains('active')) openHistory();
+    if ((n.down || n.deleted) && $('#view-map').classList.contains('active')) openMap();
+  } catch (e) {
+    syncState = { status: 'error', msg: e.message || String(e) };
+  }
+  drawSyncStatus();
+}
+function drawSyncStatus() {
+  const el = $('#sync-status');
+  if (!el) return;
+  if (!syncConfigured()) { el.textContent = 'Sync is off. Set it up in Settings to see your places on a computer.'; return; }
+  const last = loadSyncCfg().last;
+  el.textContent = syncState.status === 'busy' ? 'Syncing…'
+    : syncState.status === 'error' ? `Sync failed: ${syncState.msg}`
+    : last ? `Synced ${new Date(last).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}` : 'Not synced yet.';
+  el.classList.toggle('error', syncState.status === 'error');
+}
 navigator.storage?.persist?.().catch(() => {});
 
 // ---------- speech ----------
@@ -593,10 +631,30 @@ async function openHistory() {
       <div><b>${esc(e.article.headline)}</b><span>${esc(e.article.place)} · ${new Date(e.ts).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}</span></div>
     </button>`).join('') : '<p class="hint">Nothing saved yet. Every article you get is saved here automatically.</p>';
   document.querySelectorAll('.hist').forEach((b) => (b.onclick = () => renderArticle(list.find((e) => e.id === b.dataset.id))));
+  drawSyncStatus();
   show('history');
 }
 
+let mapEntries = [];
+async function openMap(which) {
+  mapEntries = await allEntries().catch(() => []);
+  show('map');
+  const pts = renderMap($('#map'), mapEntries, async (id) => {
+    const e = (await allEntries()).find((x) => x.id === id);
+    if (e) renderArticle(e);
+  }) || [];
+  const cities = new Set(pts.map((e) => e.address?.city).filter(Boolean));
+  const days = new Set(pts.map((e) => new Date(e.ts).toDateString()));
+  $('#map-stats').textContent = pts.length
+    ? `${pts.length} place${pts.length === 1 ? '' : 's'} · ${cities.size} town${cities.size === 1 ? '' : 's'} · ${days.size} day${days.size === 1 ? '' : 's'}`
+    : 'No places yet. Places appear here after you use What\'s here or Camera.';
+  requestAnimationFrame(() => fitMap(which || 'all', mapEntries));
+}
+
 function openSettings(msg = '') {
+  const sc = loadSyncCfg();
+  $('#set-gh-token').value = sc.token;
+  $('#set-gh-repo').value = sc.repo;
   $('#set-key').value = settings.apiKey;
   $('#set-model').value = settings.model;
   $('#set-radius').value = String(settings.radius);
@@ -613,19 +671,52 @@ $('#cam-input').onchange = (e) => runCamera(e.target.files?.[0]);
 $('#nav-home').onclick = () => show('home');
 $('#nav-history').onclick = openHistory;
 $('#nav-settings').onclick = () => openSettings();
+$('#nav-map').onclick = () => openMap();
+document.querySelectorAll('[data-fit]').forEach((b) => (b.onclick = () => fitMap(b.dataset.fit, mapEntries)));
+$('#btn-sync-now').onclick = () => runSync();
+$('#btn-save-sync').onclick = async () => {
+  saveSyncCfg({ ...loadSyncCfg(), token: $('#set-gh-token').value.trim(), repo: $('#set-gh-repo').value.trim().replace(/^https:\/\/github\.com\//, '').replace(/\.git$/, '') });
+  $('#sync-msg').textContent = 'Syncing…';
+  await runSync();
+  $('#sync-msg').textContent = syncState.status === 'error' ? syncState.msg : syncConfigured() ? 'Sync works. ✓' : 'Sync turned off.';
+};
+$('#btn-import').onclick = () => $('#import-input').click();
+$('#import-input').onchange = async (ev) => {
+  const f = ev.target.files?.[0];
+  if (!f) return;
+  try {
+    const list = JSON.parse(await f.text());
+    const have = new Set((await allEntries()).map((e) => e.id));
+    let n = 0;
+    for (const e of Array.isArray(list) ? list : []) {
+      if (!e?.id || !e.article || !e.pos || have.has(e.id)) continue;
+      const { _sha, ...clean } = e;
+      await putRaw({ ...clean, _dirty: true }); n++;
+    }
+    scheduleSync(200);
+    alert(`Imported ${n} new article${n === 1 ? '' : 's'}.`);
+    openHistory();
+  } catch { alert('That file is not a What\'s Here export.'); }
+  ev.target.value = '';
+};
 $('#btn-compass').onclick = async () => { await requestCompass(); openSettings(compassState === 'granted' ? 'Compass enabled.' : 'Compass not available or denied.'); };
 $('#btn-save-settings').onclick = () => {
-  settings = { apiKey: $('#set-key').value.trim(), model: $('#set-model').value, radius: +$('#set-radius').value, autoSpeak: $('#set-speak').checked };
+  settings = { ...settings, apiKey: $('#set-key').value.trim(), model: $('#set-model').value, radius: +$('#set-radius').value, autoSpeak: $('#set-speak').checked };
   saveSettings(settings);
   $('#settings-msg').textContent = 'Saved.';
   $('#home-hint').textContent = settings.apiKey ? '' : 'First time? Open Settings and paste your Anthropic API key.';
   setTimeout(() => show('home'), 400);
 };
 $('#btn-export').onclick = async () => {
-  const data = JSON.stringify(await allEntries(), null, 2);
+  const data = JSON.stringify((await allEntries()).map(({ _sha, _dirty, ...e }) => e), null, 2);
   const file = new File([data], `whats-here-${new Date().toISOString().slice(0, 10)}.json`, { type: 'application/json' });
   if (navigator.canShare?.({ files: [file] })) { navigator.share({ files: [file] }).catch(() => {}); return; }
   const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; a.click();
 };
 if (!settings.apiKey) $('#home-hint').textContent = 'First time? Open Settings and paste your Anthropic API key.';
 if ('speechSynthesis' in window) speechSynthesis.getVoices();
+
+// Sync on start and whenever the app comes back to the foreground.
+scheduleSync(300);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') scheduleSync(300); });
+addEventListener('online', () => scheduleSync(300));

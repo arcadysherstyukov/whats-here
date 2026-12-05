@@ -21,6 +21,17 @@ A personal iPhone web app. Tap **What's here** for a 30-second article about the
 3. On the iPhone, open the URL in Safari → Share → **Add to Home Screen**.
 4. Open the app → Settings → paste the key → Save. Tap **Enable compass** once.
 
+## Map
+"Map" shows every saved article as a dot (orange = What's here, blue = Camera) on a light, low-detail map, with a dashed line joining each day's stops. Buttons jump to your places, Amsterdam or the whole Netherlands. Tap a dot to open its article.
+
+## Using it on a computer (sync)
+The same address works in any browser. To see your phone's articles there, both devices sync to a **private** GitHub repository:
+1. Create a private repository, e.g. `whats-here-data`, ticking "Add a README file".
+2. github.com → Settings → Developer settings → Fine-grained tokens → Generate new token. Repository access: Only select repositories → `whats-here-data`. Permissions → Repository → Contents: Read and write. Generate and copy it.
+3. In the app on each device: Settings → Sync with a computer → enter `yourname/whats-here-data` and the token → Save & sync.
+
+Sync runs on opening the app, after each new article or answer, and with "Sync now" on the Saved screen. Deleting an article on one device deletes it on the others. The app refuses to sync to a public repository.
+
 ## Costs
 Each article costs about 2–4 cents on Opus 5.5 and 1–2 cents on Sonnet 5.5. You can change the model in Settings.
 

@@ -11,6 +11,8 @@
   <meta name="apple-mobile-web-app-title" content="What's Here">
   <link rel="apple-touch-icon" href="icon-180.png">
   <link rel="manifest" href="manifest.webmanifest">
+  <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
+  <script src="vendor/leaflet/leaflet.js"></script>
   <style>
     :root {
       --bg: #f6f4ef; --card: #ffffff; --text: #1b1f24; --muted: #5e6670;
@@ -21,12 +23,18 @@
         --accent: #f07a45; --accent2: #8fb3e6; --line: #2c3137; --ok: #6cc28f; --warn: #e0a64a; }
     }
     * { box-sizing: border-box; }
+    body > * { max-width: 760px; margin-left: auto; margin-right: auto; }
+    #map { height: calc(100vh - 230px); height: calc(100dvh - 230px); min-height: 320px; border-radius: 16px; border: 1px solid var(--line); background: var(--line); }
+    .map-tabs { margin: 0 0 10px; } .map-tabs .btn { padding: 8px 12px; font-size: 15px; }
+    .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; border: 2px solid #fff; box-shadow: 0 0 0 1px var(--line); vertical-align: -1px; }
+    .dot.here { background: #c8501e; } .dot.cam { background: #1d3557; }
+    .leaflet-popup-content { font-size: 15px; }
     html, body { margin: 0; background: var(--bg); color: var(--text);
       font: 17px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
     body { padding: env(safe-area-inset-top) 16px calc(env(safe-area-inset-bottom) + 16px); min-height: 100vh; }
     header { display: flex; align-items: center; justify-content: space-between; padding: 12px 0; }
     header h1 { font-size: 20px; margin: 0; letter-spacing: .2px; }
-    header nav button { background: none; border: 0; color: var(--accent2); font-size: 16px; padding: 8px 6px; }
+    header nav button { background: none; border: 0; color: var(--accent2); font-size: 15px; padding: 8px 5px; }
     .view { display: none; } .view.active { display: block; }
     .big { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
       width: 100%; border: 0; border-radius: 22px; padding: 30px 16px; margin: 0 0 14px;
@@ -101,6 +109,7 @@
     <nav>
       <button id="nav-home" hidden>Home</button>
       <button id="nav-history">Saved</button>
+      <button id="nav-map">Map</button>
       <button id="nav-settings">Settings</button>
     </nav>
   </header>
@@ -116,9 +125,24 @@
 
   <section id="view-history" class="view">
     <div id="history-list"></div>
+    <p class="small" id="sync-status"></p>
     <div class="row">
-      <button class="btn" id="btn-export">Export saved (JSON)</button>
+      <button class="btn" id="btn-sync-now">Sync now</button>
+      <button class="btn" id="btn-export">Export (JSON)</button>
+      <button class="btn" id="btn-import">Import</button>
+      <input type="file" id="import-input" accept="application/json,.json" hidden>
     </div>
+  </section>
+
+  <section id="view-map" class="view">
+    <div class="row map-tabs">
+      <button class="btn" data-fit="all">My places</button>
+      <button class="btn" data-fit="ams">Amsterdam</button>
+      <button class="btn" data-fit="nl">Netherlands</button>
+    </div>
+    <div id="map"></div>
+    <p class="small" id="map-stats"></p>
+    <p class="small"><span class="dot here"></span> What's here &nbsp; <span class="dot cam"></span> Camera &nbsp; dashed line = one day's walk</p>
   </section>
 
   <section id="view-settings" class="view">
@@ -150,8 +174,20 @@
       </div>
       <p class="small" id="settings-msg"></p>
     </div>
+
+    <div class="card">
+      <h3 style="margin-top:0">Sync with a computer</h3>
+      <p class="small">Copies your saved articles to a private GitHub repository, so this app on any other device shows the same places, map and conversations.</p>
+      <label for="set-gh-repo">Private repository</label>
+      <input type="text" id="set-gh-repo" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="yourname/whats-here-data">
+      <label for="set-gh-token">GitHub token</label>
+      <input type="password" id="set-gh-token" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="github_pat_...">
+      <p class="small">A fine-grained token limited to that one repository, with Contents: Read and write. Stored only on this device.</p>
+      <div class="row"><button class="btn primary" id="btn-save-sync">Save &amp; sync</button></div>
+      <p class="small" id="sync-msg"></p>
+    </div>
   </section>
 
-  <script type="module" src="app.js?v=3"></script>
+  <script type="module" src="app.js?v=4"></script>
 </body>
 </html>
