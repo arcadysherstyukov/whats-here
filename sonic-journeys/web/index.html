@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Sonic Journeys</title>
+  <meta name="theme-color" content="#121417">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Sonic">
+  <link rel="apple-touch-icon" href="icon-180.png">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <header class="top">
+    <a href="#/" class="brand">Sonic Journeys</a>
+    <nav>
+      <a href="#/" data-nav="archive">Archive</a>
+      <a href="#/control" data-nav="control">Control</a>
+    </nav>
+  </header>
+
+  <main id="view"></main>
+
+  <template id="tpl-login">
+    <section class="card login">
+      <h2>Connect</h2>
+      <p class="muted">Paste the <code>APP_TOKEN</code> you set on the server. It is stored only on this phone.</p>
+      <form id="login-form">
+        <input id="token" type="password" autocomplete="current-password" placeholder="App token" required>
+        <button class="btn primary" type="submit">Save</button>
+      </form>
+      <p id="login-error" class="error" hidden></p>
+    </section>
+  </template>
+
+  <script src="app.js" type="module"></script>
+</body>
+</html>

@@ -1,0 +1,40 @@
+{
+  "name": "sonic-journeys",
+  "version": "1.0.0",
+  "description": "Daily music newsletter + Claudio Says essays, with an iPhone web app",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/cli.js serve",
+    "dev": "tsx src/cli.ts serve",
+    "cli": "tsx src/cli.ts",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.20.0",
+    "better-sqlite3": "^13.2.0",
+    "marked": "^18.4.1",
+    "node-cron": "^4.6.0",
+    "nodemailer": "^10.6.6",
+    "pino": "^10.4.0",
+    "sanitize-html": "^2.18.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/node": "^26.6.12",
+    "@types/nodemailer": "^8.0.2",
+    "@types/sanitize-html": "^2.16.2",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  },
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "sonic": "dist/cli.js"
+  }
+}
