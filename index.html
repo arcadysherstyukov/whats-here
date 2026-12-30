@@ -7,187 +7,212 @@
   <meta name="theme-color" content="#1d3557">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="What's Here">
   <link rel="apple-touch-icon" href="icon-180.png">
   <link rel="manifest" href="manifest.webmanifest">
-  <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
-  <script src="vendor/leaflet/leaflet.js"></script>
   <style>
-    :root {
-      --bg: #f6f4ef; --card: #ffffff; --text: #1b1f24; --muted: #5e6670;
-      --accent: #c8501e; --accent2: #1d3557; --line: #e3dfd6; --ok: #2d7a4b; --warn: #a15c00;
-    }
-    @media (prefers-color-scheme: dark) {
-      :root { --bg: #121416; --card: #1c1f23; --text: #eef0f2; --muted: #9aa3ad;
-        --accent: #f07a45; --accent2: #8fb3e6; --line: #2c3137; --ok: #6cc28f; --warn: #e0a64a; }
-    }
+    :root { --bg: #f6f4ef; --card: #fff; --text: #1b1f24; --muted: #5e6670; --accent: #c8501e; --accent2: #1d3557; --line: #e3dfd6; --err: #c0392b; }
+    @media (prefers-color-scheme: dark) { :root { --bg: #121416; --card: #1c1f23; --text: #eef0f2; --muted: #9aa3ad; --accent: #f07a45; --accent2: #8fb3e6; --line: #2c3137; --err: #ff7b6b; } }
     * { box-sizing: border-box; }
-    body > * { max-width: 760px; margin-left: auto; margin-right: auto; }
-    #map { height: calc(100vh - 230px); height: calc(100dvh - 230px); min-height: 320px; border-radius: 16px; border: 1px solid var(--line); background: var(--line); }
-    .map-tabs { margin: 0 0 10px; } .map-tabs .btn { padding: 8px 12px; font-size: 15px; }
-    .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; border: 2px solid #fff; box-shadow: 0 0 0 1px var(--line); vertical-align: -1px; }
-    .dot.here { background: #c8501e; } .dot.cam { background: #1d3557; }
-    .leaflet-popup-content { font-size: 15px; }
-    html, body { margin: 0; background: var(--bg); color: var(--text);
-      font: 17px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
-    body { padding: env(safe-area-inset-top) 16px calc(env(safe-area-inset-bottom) + 16px); min-height: 100vh; }
-    header { display: flex; align-items: center; justify-content: space-between; padding: 12px 0; }
-    header h1 { font-size: 20px; margin: 0; letter-spacing: .2px; }
-    header nav button { background: none; border: 0; color: var(--accent2); font-size: 15px; padding: 8px 5px; }
-    .view { display: none; } .view.active { display: block; }
-    .big { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
-      width: 100%; border: 0; border-radius: 22px; padding: 30px 16px; margin: 0 0 14px;
-      font-size: 24px; font-weight: 650; color: #fff; }
-    .big small { font-size: 14px; font-weight: 400; opacity: .85; }
-    .big.here { background: var(--accent); }
-    .big.cam { background: var(--accent2); color: #fff; }
-    @media (prefers-color-scheme: dark) { .big.cam { color: #0f1a2a; } }
-    .big:active { transform: scale(.98); }
-    .hint { color: var(--muted); font-size: 14px; text-align: center; margin-top: 8px; }
+    html, body { margin: 0; background: var(--bg); color: var(--text); font: 17px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    body { padding: calc(env(safe-area-inset-top) + 8px) 16px calc(env(safe-area-inset-bottom) + 16px); }
+    main { max-width: 560px; margin: 0 auto; }
+    h1 { font-size: 20px; margin: 4px 0 14px; }
+    .big { display: flex; flex-direction: column; align-items: center; gap: 6px; width: 100%; border: 0; border-radius: 22px; padding: 30px 16px; margin: 0 0 14px;
+      font-family: inherit; font-size: 24px; font-weight: 650; line-height: 1.2; color: #fff; text-decoration: none; text-align: center; }
+    .big small { font-size: 14px; font-weight: 400; opacity: .88; }
+    .here { background: var(--accent); } .cam { background: var(--accent2); }
+    @media (prefers-color-scheme: dark) { .cam { color: #0f1a2a; } }
+    .big:disabled { opacity: .6; }
     .card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 16px; margin-bottom: 14px; }
+    .card[hidden] { display: none; }
     .status { display: flex; align-items: center; gap: 12px; color: var(--muted); }
     .spinner { width: 22px; height: 22px; border-radius: 50%; border: 3px solid var(--line); border-top-color: var(--accent); animation: spin .8s linear infinite; flex: none; }
     @keyframes spin { to { transform: rotate(360deg); } }
-    .photo { width: 100%; border-radius: 12px; display: block; margin-bottom: 12px; max-height: 260px; object-fit: cover; }
-    .ref { margin: 0 0 12px; }
-    .ref img { width: 100%; max-height: 300px; object-fit: cover; border-radius: 12px; display: block; background: var(--line); }
-    figcaption { font-size: 12px; color: var(--muted); margin-top: 4px; }
-    figcaption a { color: var(--muted); }
-    .strip { display: flex; gap: 10px; margin: 0 0 12px; }
-    .strip figure { margin: 0; flex: 1; min-width: 0; }
-    .strip img { width: 100%; height: 110px; object-fit: cover; border-radius: 10px; display: block; background: var(--line); }
-    .chat { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 4px; }
-    .msg { margin: 10px 0; padding: 10px 14px; border-radius: 16px; max-width: 92%; overflow-wrap: anywhere; }
-    .msg p { margin: 0 0 8px; } .msg p:last-child { margin-bottom: 0; } .msg ul { margin: 0 0 8px; padding-left: 20px; }
-    .msg.user { background: var(--accent2); color: #fff; margin-left: auto; border-bottom-right-radius: 4px; white-space: pre-wrap; }
-    @media (prefers-color-scheme: dark) { .msg.user { color: #0f1a2a; } }
-    .msg.bot { background: var(--bg); border: 1px solid var(--line); border-bottom-left-radius: 4px; }
-    .msg-links a { display: block; font-size: 13px; color: var(--accent2); padding: 3px 0; text-decoration: none; }
-    .msg-listen { background: none; border: 0; color: var(--muted); font-size: 13px; padding: 6px 0 0; }
-    .chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
-    .chips[hidden] { display: none; }
-    .chips button { border: 1px solid var(--line); background: var(--bg); color: var(--text); border-radius: 999px; padding: 7px 12px; font-size: 14px; }
-    .chat-form { display: flex; gap: 8px; align-items: flex-end; margin-top: 10px; }
-    .chat-form textarea { flex: 1; font: inherit; font-size: 16px; padding: 10px 12px; border-radius: 18px; border: 1px solid var(--line);
-      background: var(--bg); color: var(--text); resize: none; min-height: 44px; max-height: 140px; }
-    .chat-form .btn { border-radius: 50%; width: 44px; height: 44px; padding: 0; font-size: 20px; flex: none; }
-    .chat-form .btn:disabled { opacity: .4; }
-    .place { color: var(--accent); font-size: 13px; text-transform: uppercase; letter-spacing: .6px; font-weight: 650; margin: 0; }
-    h2 { font-size: 23px; line-height: 1.25; margin: 4px 0 6px; }
-    .meta { color: var(--muted); font-size: 13px; margin-bottom: 10px; }
-    .article { margin: 0 0 12px; }
-    .facts { margin: 0 0 12px; padding-left: 20px; } .facts li { margin-bottom: 6px; }
-    .note { font-size: 14px; color: var(--warn); margin: 0 0 12px; }
-    .conf-high { color: var(--ok); } .conf-medium { color: var(--warn); } .conf-low { color: var(--warn); }
-    h3 { font-size: 15px; margin: 14px 0 6px; color: var(--muted); text-transform: uppercase; letter-spacing: .5px; }
-    .links a { display: block; color: var(--accent2); padding: 6px 0; text-decoration: none; border-bottom: 1px solid var(--line); word-break: break-word; }
-    .row { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 8px; }
-    .btn { border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 12px; padding: 10px 14px; font-size: 16px; }
-    .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-    .nearby button { display: block; width: 100%; text-align: left; background: none; border: 0; border-bottom: 1px solid var(--line);
-      color: var(--text); padding: 10px 0; font-size: 16px; }
-    .nearby button span { color: var(--muted); font-size: 13px; }
-    .hist { display: flex; gap: 12px; align-items: center; width: 100%; text-align: left; background: var(--card); color: var(--text);
-      border: 1px solid var(--line); border-radius: 14px; padding: 10px; margin-bottom: 10px; font-size: 16px; }
-    .hist img, .hist .ph { width: 56px; height: 56px; border-radius: 10px; object-fit: cover; flex: none; background: var(--line); }
-    .hist div { min-width: 0; } .hist b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .hist span { color: var(--muted); font-size: 13px; }
-    label { display: block; font-weight: 600; margin: 14px 0 6px; }
-    input[type=password], input[type=text], select { width: 100%; font-size: 16px; padding: 12px; border-radius: 12px;
-      border: 1px solid var(--line); background: var(--card); color: var(--text); }
-    .check { display: flex; align-items: center; gap: 10px; font-weight: 400; }
-    .check input { width: 22px; height: 22px; }
-    .small { font-size: 13px; color: var(--muted); }
-    .error { color: #c0392b; }
-    @media (prefers-color-scheme: dark) { .error { color: #ff7b6b; } }
+    .go { display: block; text-align: center; background: var(--accent); color: #fff; border-radius: 14px; padding: 14px; font-weight: 650; text-decoration: none; margin-top: 12px; }
+    .btn { border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 12px; padding: 10px 14px; font-size: 15px; margin-top: 10px; }
+    .small { font-size: 13px; color: var(--muted); } .small a { color: var(--accent2); }
+    .error { color: var(--err); }
   </style>
 </head>
 <body>
-  <header>
-    <h1 id="title">What's Here</h1>
-    <nav>
-      <button id="nav-home" hidden>Home</button>
-      <button id="nav-history">Saved</button>
-      <button id="nav-map">Map</button>
-      <button id="nav-settings">Settings</button>
-    </nav>
-  </header>
+<main>
+  <h1>What's Here</h1>
+  <button class="big here" id="btn-here">📍 What's here<small>Reads your position, then Claude writes the article</small></button>
+  <button class="big cam" id="btn-cam">📷 Camera<small>Reads your position, then take the photo in Claude</small></button>
+  <div class="card" id="out" hidden></div>
+  <p class="small">Articles are written in Claude on your subscription. This page only reads GPS, the compass and public data (OpenStreetMap, Wikipedia, Wikidata), with no API key.</p>
+  <p class="small"><a id="open-claude" href="#">Open What's Here in Claude</a> · <a href="classic/">Old version (API key)</a></p>
+</main>
+<script type="module">
+import { encode } from './claude-app/codec.js';
 
-  <section id="view-home" class="view active">
-    <button class="big here" id="btn-here">📍 What's here<small>History of the spot you're standing on</small></button>
-    <button class="big cam" id="btn-cam">📷 Camera<small>Point at a building and shoot</small></button>
-    <input type="file" id="cam-input" accept="image/*" capture="environment" hidden>
-    <p class="hint" id="home-hint"></p>
-  </section>
+// The What's Here page in Claude. Set after publishing.
+const CLAUDE_PAGE = 'https://claude.ai/artifact/SS1HoyNxJDKf99aavng3MW';
+const RADIUS = 300;
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+$('#open-claude').href = CLAUDE_PAGE;
 
-  <section id="view-result" class="view"></section>
+async function fetchJSON(url, opts = {}, ms = 9000) {
+  const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), ms);
+  try { const r = await fetch(url, { ...opts, signal: ctl.signal }); if (!r.ok) throw new Error(String(r.status)); return await r.json(); }
+  finally { clearTimeout(t); }
+}
+const rad = (d) => (d * Math.PI) / 180;
+function distM(a, b) {
+  const dLat = rad(b.lat - a.lat), dLon = rad(b.lon - a.lon);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLon / 2) ** 2;
+  return 2 * 6371000 * Math.asin(Math.sqrt(h));
+}
+function bearing(a, b) {
+  const y = Math.sin(rad(b.lon - a.lon)) * Math.cos(rad(b.lat));
+  const x = Math.cos(rad(a.lat)) * Math.sin(rad(b.lat)) - Math.sin(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.cos(rad(b.lon - a.lon));
+  return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
+}
+function relDir(b, heading) {
+  if (heading == null) return null;
+  const d = ((b - heading + 540) % 360) - 180, a = Math.abs(d);
+  if (a <= 30) return 'ahead';
+  if (a <= 70) return d > 0 ? 'ahead-right' : 'ahead-left';
+  if (a <= 110) return d > 0 ? 'right' : 'left';
+  if (a < 150) return d > 0 ? 'behind-right' : 'behind-left';
+  return 'behind';
+}
 
-  <section id="view-history" class="view">
-    <div id="history-list"></div>
-    <p class="small" id="sync-status"></p>
-    <div class="row">
-      <button class="btn" id="btn-sync-now">Sync now</button>
-      <button class="btn" id="btn-export">Export (JSON)</button>
-      <button class="btn" id="btn-import">Import</button>
-      <input type="file" id="import-input" accept="application/json,.json" hidden>
-    </div>
-  </section>
+function getPosition() {
+  return new Promise((resolve, reject) => {
+    if (!navigator.geolocation) return reject(new Error('This browser has no GPS access.'));
+    navigator.geolocation.getCurrentPosition(
+      (p) => resolve({ lat: p.coords.latitude, lon: p.coords.longitude, acc: Math.round(p.coords.accuracy) }),
+      (e) => reject(new Error(e.code === 1 ? 'Location permission denied. Allow it in iPhone Settings → Privacy → Location Services → Safari Websites.'
+        : 'Could not get a GPS fix. Try again in the open, away from tall buildings.')),
+      { enableHighAccuracy: true, timeout: 20000, maximumAge: 5000 });
+  });
+}
+let compass = localStorage.getItem('wh.compass') || 'unknown';
+async function requestCompass() {
+  try {
+    if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function')
+      compass = (await DeviceOrientationEvent.requestPermission()) === 'granted' ? 'granted' : 'denied';
+    else compass = 'ondeviceorientation' in window ? 'granted' : 'denied';
+  } catch { compass = 'denied'; }
+  try { localStorage.setItem('wh.compass', compass); } catch {}
+}
+function getHeading(ms = 1500) {
+  return new Promise((resolve) => {
+    if (compass !== 'granted') return resolve(null);
+    let done = false;
+    const fin = (v) => { if (done) return; done = true; removeEventListener('deviceorientation', h); removeEventListener('deviceorientationabsolute', h); resolve(v); };
+    const h = (e) => { const v = e.webkitCompassHeading ?? (e.absolute && e.alpha != null ? (360 - e.alpha) % 360 : null); if (v != null) fin(Math.round(v)); };
+    addEventListener('deviceorientation', h); addEventListener('deviceorientationabsolute', h);
+    setTimeout(() => fin(null), ms);
+  });
+}
 
-  <section id="view-map" class="view">
-    <div class="row map-tabs">
-      <button class="btn" data-fit="all">My places</button>
-      <button class="btn" data-fit="ams">Amsterdam</button>
-      <button class="btn" data-fit="nl">Netherlands</button>
-    </div>
-    <div id="map"></div>
-    <p class="small" id="map-stats"></p>
-    <p class="small"><span class="dot here"></span> What's here &nbsp; <span class="dot cam"></span> Camera &nbsp; dashed line = one day's walk</p>
-  </section>
+async function reverseGeocode(lat, lon) {
+  const j = await fetchJSON(`https://nominatim.openstreetmap.org/reverse?${new URLSearchParams({ lat, lon, format: 'jsonv2', zoom: '18', addressdetails: '1', 'accept-language': 'en' })}`);
+  const a = j.address || {};
+  return { n: j.name || '', s: [a.road || a.pedestrian || a.footway || a.square, a.house_number].filter(Boolean).join(' '),
+    a: a.neighbourhood || a.quarter || a.suburb || '', c: a.city || a.town || a.village || a.municipality || '', p: a.state || '' };
+}
+async function wikipediaNearby(lang, lat, lon) {
+  const j = await fetchJSON(`https://${lang}.wikipedia.org/w/api.php?${new URLSearchParams({
+    action: 'query', generator: 'geosearch', ggscoord: `${lat}|${lon}`, ggsradius: String(RADIUS * 1.5), ggslimit: '12',
+    prop: 'extracts|coordinates', exintro: '1', explaintext: '1', exchars: '300', exlimit: 'max', colimit: 'max', format: 'json', origin: '*' })}`);
+  return Object.values(j.query?.pages || {}).map((p) => ({ lang, title: p.title, text: p.extract || '', lat: p.coordinates?.[0]?.lat, lon: p.coordinates?.[0]?.lon }));
+}
+async function monumentsNearby(lat, lon) {
+  const q = `SELECT ?item ?itemLabel ?itemDescription ?rm ?loc ?inception ?typeLabel ?enwiki ?nlwiki WHERE {
+  SERVICE wikibase:around { ?item wdt:P625 ?loc . bd:serviceParam wikibase:center "Point(${lon} ${lat})"^^geo:wktLiteral .
+    bd:serviceParam wikibase:radius "${RADIUS / 1000}" . bd:serviceParam wikibase:distance ?dist . }
+  ?item wdt:P359 ?rm .
+  OPTIONAL { ?item wdt:P571 ?inception } OPTIONAL { ?item wdt:P31 ?type }
+  OPTIONAL { ?enwiki schema:about ?item ; schema:isPartOf <https://en.wikipedia.org/> }
+  OPTIONAL { ?nlwiki schema:about ?item ; schema:isPartOf <https://nl.wikipedia.org/> }
+  SERVICE wikibase:label { bd:serviceParam wikibase:language "en,nl". }
+} ORDER BY ?dist LIMIT 200`;
+  const j = await fetchJSON(`https://query.wikidata.org/sparql?${new URLSearchParams({ query: q, format: 'json' })}`, { headers: { Accept: 'application/sparql-results+json' } }, 12000);
+  const by = new Map();
+  for (const r of j.results?.bindings || []) {
+    const m = /Point\(([-\d.]+) ([-\d.]+)\)/.exec(r.loc?.value || ''); if (!m) continue;
+    const e = by.get(r.item.value) || { name: r.itemLabel?.value, ds: r.itemDescription?.value || '', rm: r.rm.value, lon: +m[1], lat: +m[2],
+      y: r.inception?.value?.slice(0, 4) || '', types: new Set(), we: r.enwiki?.value, wn: r.nlwiki?.value };
+    if (r.typeLabel?.value && !/^Q\d+$/.test(r.typeLabel.value)) e.types.add(r.typeLabel.value);
+    by.set(r.item.value, e);
+  }
+  return [...by.values()];
+}
+const titleOf = (u) => { try { return decodeURIComponent(u.split('/wiki/')[1]).replace(/_/g, ' '); } catch { return null; } };
 
-  <section id="view-settings" class="view">
-    <div class="card">
-      <label for="set-key">Anthropic API key</label>
-      <input type="password" id="set-key" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="sk-ant-...">
-      <p class="small">Stored only on this phone. Use a dedicated key with a monthly spend limit set in the Anthropic Console.</p>
+async function gather(pos, heading) {
+  const [geo, mons, en, nl] = await Promise.allSettled([reverseGeocode(pos.lat, pos.lon), monumentsNearby(pos.lat, pos.lon),
+    wikipediaNearby('en', pos.lat, pos.lon), wikipediaNearby('nl', pos.lat, pos.lon)]);
+  const wiki = [...(en.value || []), ...(nl.value || [])];
+  const key = (lang, t) => `${lang}:${t}`;
+  const wikiBy = new Map(wiki.map((w) => [key(w.lang, w.title), w]));
+  const used = new Set(), items = [];
+  for (const m of mons.value || []) {
+    const we = m.we && titleOf(m.we), wn = m.wn && titleOf(m.wn);
+    const w = (we && wikiBy.get(key('en', we))) || (wn && wikiBy.get(key('nl', wn)));
+    if (we) used.add(key('en', we)); if (wn) used.add(key('nl', wn));
+    items.push({ n: m.name, k: 'm', rm: m.rm, y: m.y, ty: [...m.types].slice(0, 2).join(', '), ds: m.ds.slice(0, 90), we, wn, x: w?.text || '', lat: m.lat, lon: m.lon });
+  }
+  for (const w of wiki) {
+    if (used.has(key(w.lang, w.title)) || w.lat == null) continue;
+    items.push({ n: w.title, k: 'w', [w.lang === 'en' ? 'we' : 'wn']: w.title, x: w.text, lat: w.lat, lon: w.lon });
+  }
+  for (const it of items) { it.d = Math.round(distM(pos, it)); it.b = Math.round(bearing(pos, it)); it.r = relDir(it.b, heading); }
+  items.sort((a, b) => a.d - b.d);
+  // Old centres have hundreds of listed houses nearby: keep the 8 nearest, then up to 6 more with a Wikipedia article.
+  const pick = [...items.slice(0, 8), ...items.slice(8).filter((it) => it.x).slice(0, 6)].sort((a, b) => a.d - b.d);
+  const failed = [['address', geo], ['monuments', mons], ['en wikipedia', en], ['nl wikipedia', nl]].filter(([, p]) => p.status === 'rejected').map(([n]) => n);
+  return { ad: geo.value || null, items: pick, failed };
+}
 
-      <label for="set-model">Model</label>
-      <select id="set-model">
-        <option value="claude-opus-5-5">Claude Opus 5.5 (best, ~2–4¢ per article)</option>
-        <option value="claude-sonnet-5-5">Claude Sonnet 5.5 (faster, ~1–2¢)</option>
-        <option value="claude-haiku-5-5">Claude Haiku 5.5 (fastest, &lt;1¢, less careful)</option>
-      </select>
+function clean(o) { for (const k of Object.keys(o)) if (o[k] === '' || o[k] == null || o[k] === undefined) delete o[k]; return o; }
+async function buildCode(mode, pos, heading, g) {
+  // Keep the link short: trim Wikipedia snippets first, then drop the farthest sources.
+  for (const [snip, max] of [[260, 14], [160, 14], [90, 12], [0, 10], [0, 6]]) {
+    const s = g.items.slice(0, max).map((it) => clean({ n: it.n, d: it.d, b: it.b, r: it.r, k: it.k, rm: it.rm, y: it.y, ty: it.ty, ds: it.ds, we: it.we, wn: it.wn,
+      x: snip ? it.x?.replace(/\s+/g, ' ').trim().slice(0, snip) : '' }));
+    const p = clean({ v: 1, m: mode, t: Date.now(), la: +pos.lat.toFixed(6), lo: +pos.lon.toFixed(6), ac: pos.acc, hd: heading, ad: g.ad ? clean({ ...g.ad }) : null, s, f: g.failed.length ? g.failed : null });
+    const code = await encode(p);
+    if (code.length <= 1800) return code;
+  }
+  return encode({ v: 1, m: mode, t: Date.now(), la: pos.lat, lo: pos.lon, ac: pos.acc, s: [] });
+}
 
-      <label for="set-radius">Search radius</label>
-      <select id="set-radius">
-        <option value="150">150 m (dense city centre)</option>
-        <option value="300">300 m</option>
-        <option value="600">600 m (villages, countryside)</option>
-      </select>
-
-      <label class="check"><input type="checkbox" id="set-speak"> Read articles aloud automatically</label>
-      <p class="small">Off: text only, with a Listen button on each article.</p>
-
-      <div class="row">
-        <button class="btn primary" id="btn-save-settings">Save</button>
-        <button class="btn" id="btn-compass">Enable compass</button>
-      </div>
-      <p class="small" id="settings-msg"></p>
-    </div>
-
-    <div class="card">
-      <h3 style="margin-top:0">Sync with a computer</h3>
-      <p class="small">Copies your saved articles to a private GitHub repository, so this app on any other device shows the same places, map and conversations.</p>
-      <label for="set-gh-repo">Private repository</label>
-      <input type="text" id="set-gh-repo" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="yourname/whats-here-data">
-      <label for="set-gh-token">GitHub token</label>
-      <input type="password" id="set-gh-token" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="github_pat_...">
-      <p class="small">A fine-grained token limited to that one repository, with Contents: Read and write. Stored only on this device.</p>
-      <div class="row"><button class="btn primary" id="btn-save-sync">Save &amp; sync</button></div>
-      <p class="small" id="sync-msg"></p>
-    </div>
-  </section>
-
-  <script type="module" src="app.js?v=4"></script>
+let busy = false;
+async function run(mode) {
+  if (busy) return;
+  busy = true;
+  document.querySelectorAll('.big').forEach((b) => (b.disabled = true));
+  const out = $('#out');
+  const say = (m) => { out.hidden = false; out.innerHTML = `<div class="status"><div class="spinner"></div><span>${esc(m)}</span></div>`; };
+  try {
+    if (compass === 'unknown') await requestCompass();
+    say('Getting your location…');
+    const [pos, heading] = await Promise.all([getPosition(), getHeading()]);
+    say(`Looking up what’s near you (±${pos.acc} m)…`);
+    const g = await gather(pos, heading);
+    const code = await buildCode(mode === 'camera' ? 'c' : 'h', pos, heading, g);
+    const url = `${CLAUDE_PAGE}#${code}`;
+    const where = [g.ad?.s, g.ad?.c].filter(Boolean).join(', ') || `${pos.lat.toFixed(4)}, ${pos.lon.toFixed(4)}`;
+    out.innerHTML = `<b>${esc(where)}</b><div class="small">±${pos.acc} m · ${g.items.length} nearby sources${g.failed.length ? ` · couldn’t reach: ${esc(g.failed.join(', '))}` : ''}</div>
+      <a class="go" id="go" href="${esc(url)}">Open in Claude →</a>`;
+    location.href = url; // if the browser blocks this, the button above does the same
+  } catch (e) {
+    out.hidden = false;
+    out.innerHTML = `<p class="error">${esc(e.message || 'Something went wrong.')}</p><button class="btn" id="again">Try again</button>`;
+    $('#again').onclick = () => run(mode);
+  } finally {
+    busy = false;
+    document.querySelectorAll('.big').forEach((b) => (b.disabled = false));
+  }
+}
+$('#btn-here').onclick = () => run('here');
+$('#btn-cam').onclick = () => run('camera');
+</script>
 </body>
 </html>

@@ -1,5 +1,15 @@
 # What's Here
 
+**Now runs on your Claude subscription, no API key.**
+
+- `index.html` (GitHub Pages root, the home-screen icon): a small GPS page. It reads your position and compass, looks up the street (OpenStreetMap), nearby Wikipedia articles and Rijksmonumenten (Wikidata), packs them into the link, and opens the What's Here page in Claude: https://claude.ai/artifact/SS1HoyNxJDKf99aavng3MW
+- `claude-app/`: the source of that Claude page. Claude writes the article (with web search), answers follow-up questions, reads photos, saves everything privately in Claude (same list on phone and computer), and draws a schematic map. Editing these files changes nothing until the page is updated in Claude.
+- `classic/`: the previous version that calls the Anthropic API with your own key. Its saved articles are still there; use Saved → Export there, then Saved → Import in the Claude page.
+
+---
+
+# What's Here
+
 A personal iPhone web app. Tap **What's here** for a 30-second article about the place you're standing at, or **Camera** to photograph a building and get an article about it. Every article is saved on the phone.
 
 ## How it works

@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>What's Here</title>
+  <meta name="claude:search" content="A walking guide for Dutch towns and cities. It writes a short article on the history of the spot you are standing at or a building you photograph, lets you ask follow-up questions, keeps every article, and shows the places you visited on a schematic map of the Netherlands and Amsterdam. Similar to an audio guide or a city travel companion.">
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: light-dark(#f6f4ef, #121416); --card: light-dark(#ffffff, #1c1f23); --text: light-dark(#1b1f24, #eef0f2);
+      --muted: light-dark(#5e6670, #9aa3ad); --accent: light-dark(#c8501e, #f07a45); --accent2: light-dark(#1d3557, #8fb3e6);
+      --on2: light-dark(#ffffff, #0f1a2a); --line: light-dark(#e3dfd6, #2c3137); --ok: light-dark(#2d7a4b, #6cc28f);
+      --warn: light-dark(#a15c00, #e0a64a); --err: light-dark(#c0392b, #ff7b6b);
+      --sea: light-dark(#dce8ef, #16222b); --land: light-dark(#fbfaf6, #23272c); --land2: light-dark(#ebe7de, #1a1d21);
+      --hood: light-dark(#f1e6da, #2b2622);
+    }
+    :root[data-theme=light] { color-scheme: light; } :root[data-theme=dark] { color-scheme: dark; }
+    * { box-sizing: border-box; min-width: 0; }
+    html, body { margin: 0; background: var(--bg); color: var(--text); font: 17px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; overflow-x: clip; }
+    body { padding: 0 16px 24px; }
+    body > * { max-width: 760px; margin-left: auto; margin-right: auto; }
+    header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 0; }
+    header h1 { font-size: 20px; margin: 0; }
+    header nav { display: flex; flex-wrap: wrap; justify-content: flex-end; }
+    header nav button { background: none; border: 0; color: var(--accent2); font-size: 15px; padding: 10px 6px; min-height: 44px; }
+    .view { display: none; } .view.active { display: block; }
+    .big { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; width: 100%; border: 0;
+      border-radius: 22px; padding: 30px 16px; margin: 0 0 14px; font-family: inherit; font-size: 24px; font-weight: 650; line-height: 1.2; color: #fff; text-decoration: none; text-align: center; }
+    .big small { font-size: 14px; font-weight: 400; opacity: .88; }
+    .big.here { background: var(--accent); } .big.cam { background: var(--accent2); color: var(--on2); }
+    .big:active { transform: scale(.98); }
+    .hint { color: var(--muted); font-size: 14px; text-align: center; margin: 8px 0; }
+    .card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 16px; margin-bottom: 14px; }
+    .status { display: flex; align-items: center; gap: 12px; color: var(--muted); }
+    .spinner { width: 22px; height: 22px; border-radius: 50%; border: 3px solid var(--line); border-top-color: var(--accent); animation: spin .8s linear infinite; flex: none; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } .big:active { transform: none; } }
+    .photo { width: 100%; border-radius: 12px; display: block; margin-bottom: 12px; max-height: 300px; object-fit: cover; background: var(--line); }
+    .place { color: var(--accent); font-size: 13px; font-weight: 650; margin: 0; }
+    h2 { font-size: 24px; line-height: 1.2; margin: 4px 0 6px; }
+    h3 { font-size: 15px; margin: 16px 0 6px; color: var(--muted); }
+    .meta { color: var(--muted); font-size: 13px; margin-bottom: 10px; }
+    .article { margin: 0 0 12px; white-space: pre-wrap; }
+    .facts { margin: 0 0 12px; padding-left: 20px; } .facts li { margin-bottom: 6px; }
+    .note { font-size: 14px; color: var(--warn); margin: 0 0 12px; }
+    .conf-high { color: var(--ok); } .conf-medium, .conf-low { color: var(--warn); }
+    .links a { display: block; color: var(--accent2); padding: 8px 0; text-decoration: none; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+    .row { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 8px; }
+    .btn { border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 12px; padding: 10px 14px; font: inherit; font-size: 16px; min-height: 44px; text-decoration: none; display: inline-flex; align-items: center; }
+    .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .btn.on { background: var(--accent2); border-color: var(--accent2); color: var(--on2); }
+    .btn:disabled { opacity: .45; }
+    button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visible { outline: 3px solid var(--accent2); outline-offset: 2px; }
+    .nearby button { display: block; width: 100%; text-align: left; background: none; border: 0; border-bottom: 1px solid var(--line); color: var(--text); padding: 10px 0; font: inherit; font-size: 16px; min-height: 44px; }
+    .nearby button span { color: var(--muted); font-size: 13px; }
+    .hist { display: flex; gap: 12px; align-items: center; width: 100%; text-align: left; background: var(--card); color: var(--text);
+      border: 1px solid var(--line); border-radius: 14px; padding: 10px; margin-bottom: 10px; font: inherit; font-size: 16px; }
+    .hist img, .hist .ph { width: 56px; height: 56px; border-radius: 10px; object-fit: cover; flex: none; background: var(--line); }
+    .hist .ph { display: grid; place-items: center; color: var(--muted); font-size: 22px; }
+    .hist b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .hist span { color: var(--muted); font-size: 13px; }
+    .where { display: flex; gap: 8px; margin: 4px 0 6px; }
+    input[type=text], textarea { font: inherit; font-size: 16px; padding: 10px 12px; border-radius: 14px; border: 1px solid var(--line); background: var(--card); color: var(--text); }
+    .where input { flex: 1; }
+    label.check { display: flex; align-items: center; gap: 10px; min-height: 44px; }
+    .check input { width: 22px; height: 22px; }
+    .small { font-size: 13px; color: var(--muted); }
+    .error { color: var(--err); }
+    .chat { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 4px; }
+    .msg { margin: 10px 0; padding: 10px 14px; border-radius: 16px; max-width: 92%; overflow-wrap: anywhere; }
+    .msg p { margin: 0 0 8px; } .msg p:last-child { margin-bottom: 0; } .msg ul { margin: 0 0 8px; padding-left: 20px; }
+    .msg.user { background: var(--accent2); color: var(--on2); margin-left: auto; border-bottom-right-radius: 4px; white-space: pre-wrap; }
+    .msg.bot { background: var(--bg); border: 1px solid var(--line); border-bottom-left-radius: 4px; }
+    .msg-links a { display: block; font-size: 13px; color: var(--accent2); padding: 4px 0; text-decoration: none; }
+    .msg-listen { background: none; border: 0; color: var(--muted); font: inherit; font-size: 13px; padding: 8px 0 0; }
+    .chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; } .chips[hidden] { display: none; }
+    .chips button { border: 1px solid var(--line); background: var(--bg); color: var(--text); border-radius: 999px; padding: 8px 12px; font: inherit; font-size: 14px; min-height: 40px; }
+    .chat-form { display: flex; gap: 8px; align-items: flex-end; margin-top: 10px; }
+    .chat-form textarea { flex: 1; border-radius: 18px; background: var(--bg); resize: none; min-height: 44px; max-height: 140px; }
+    .chat-form .btn { border-radius: 50%; width: 44px; height: 44px; padding: 0; justify-content: center; font-size: 20px; flex: none; }
+    #map { position: relative; height: 62vh; min-height: 320px; border-radius: 16px; border: 1px solid var(--line); overflow: hidden; background: var(--sea); touch-action: none; user-select: none; -webkit-user-select: none; }
+    #map svg { display: block; width: 100%; height: 100%; }
+    .zoom { position: absolute; right: 10px; top: 10px; display: flex; flex-direction: column; gap: 6px; }
+    .zoom button { width: 44px; height: 44px; border-radius: 12px; border: 1px solid var(--line); background: var(--card); color: var(--text); font-size: 22px; }
+    .pop { margin-top: 10px; }
+    .tabs .btn { padding: 6px 12px; font-size: 15px; }
+    .dot { display: inline-block; width: 11px; height: 11px; border-radius: 50%; vertical-align: -1px; }
+    .dot.here { background: #c8501e; } .dot.cam { background: #1d3557; } .dot.typed { border: 2px solid #7a6a55; }
+    .banner { background: var(--card); border: 1px solid var(--line); border-left: 4px solid var(--warn); border-radius: 12px; padding: 10px 12px; font-size: 14px; margin: 0 0 12px; }
+    .banner[hidden] { display: none; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>What's Here</h1>
+    <nav>
+      <button id="nav-home" hidden>Home</button>
+      <button id="nav-history">Saved</button>
+      <button id="nav-map">Map</button>
+      <button id="nav-settings">Settings</button>
+    </nav>
+  </header>
+
+  <p class="banner" id="banner" hidden></p>
+
+  <section id="view-home" class="view active">
+    <a class="big here" id="btn-here" href="https://arcadysherstyukov.github.io/whats-here/" target="_blank" rel="noopener">📍 What's here<small>Opens the GPS page, then comes back here</small></a>
+    <button class="big cam" id="btn-cam" type="button">📷 Camera<small>Point at a building and shoot</small></button>
+    <input type="file" id="cam-input" accept="image/*" capture="environment" hidden>
+    <form class="where" id="where-form">
+      <input type="text" id="where-input" placeholder="Or type where you are, e.g. Westerkerk" aria-label="Where are you?" enterkeyhint="go">
+      <button class="btn" type="submit">Go</button>
+    </form>
+    <p class="hint" id="home-hint"></p>
+  </section>
+
+  <section id="view-result" class="view"></section>
+
+  <section id="view-history" class="view">
+    <div id="history-list"></div>
+    <div class="row">
+      <button class="btn" id="btn-import" type="button">Import from the old app</button>
+      <button class="btn" id="btn-copy" type="button">Copy all as JSON</button>
+      <input type="file" id="import-input" accept="application/json,.json" hidden>
+    </div>
+    <p class="small" id="history-msg"></p>
+  </section>
+
+  <section id="view-map" class="view">
+    <div class="row tabs" style="margin:0 0 10px">
+      <button class="btn" data-fit="all" type="button">My places</button>
+      <button class="btn" data-fit="ams" type="button">Amsterdam</button>
+      <button class="btn" data-fit="nl" type="button">Netherlands</button>
+    </div>
+    <div id="map"><div class="zoom"><button type="button" id="zoom-in" aria-label="Zoom in">+</button><button type="button" id="zoom-out" aria-label="Zoom out">−</button></div></div>
+    <div id="map-pop" class="pop"></div>
+    <p class="small" id="map-stats"></p>
+    <p class="small"><span class="dot here"></span> What's here &nbsp; <span class="dot cam"></span> Camera &nbsp; <span class="dot typed"></span> Typed (approximate) &nbsp; dashed line = one day's walk</p>
+  </section>
+
+  <section id="view-settings" class="view">
+    <div class="card">
+      <label class="check"><input type="checkbox" id="set-speak"> Read articles aloud automatically</label>
+      <label class="check"><input type="checkbox" id="set-search" checked> Let Claude search the web (better facts and links, slower, uses more of your limits)</label>
+      <p class="small" id="settings-caps"></p>
+    </div>
+    <div class="card">
+      <h3 style="margin-top:0">How this works</h3>
+      <p class="small">Articles are written by Claude on your own subscription, with no API key. A Claude page can't read GPS, so <b>What's here</b> opens a small page on GitHub that reads your position and the nearby Wikipedia articles and listed monuments, then sends you back here with them in the link.</p>
+      <p class="small">Your articles are saved privately in Claude, so you see the same list on your phone and computer. Photos you take are stored with this page.</p>
+      <p class="small">Claude pages can't show pictures from the internet, so each article links to photos of the place instead.</p>
+    </div>
+  </section>
+
+  <script type="module" src="app.js"></script>
+  <script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>
