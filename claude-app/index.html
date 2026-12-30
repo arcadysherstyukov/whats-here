@@ -84,6 +84,9 @@
     .zoom { position: absolute; right: 10px; top: 10px; display: flex; flex-direction: column; gap: 6px; }
     .zoom button { width: 44px; height: 44px; border-radius: 12px; border: 1px solid var(--line); background: var(--card); color: var(--text); font-size: 22px; }
     .pop { margin-top: 10px; }
+    h3.day { font-size: 16px; color: var(--text); margin: 22px 0 10px; }
+    .feed .photo { max-height: 460px; }
+    @media (min-width: 900px) { .feed .article { font-size: 18px; line-height: 1.6; } .feed h2 { font-size: 28px; } }
     .tabs .btn { padding: 6px 12px; font-size: 15px; }
     .dot { display: inline-block; width: 11px; height: 11px; border-radius: 50%; vertical-align: -1px; }
     .dot.here { background: #c8501e; } .dot.cam { background: #1d3557; } .dot.typed { border: 2px solid #7a6a55; }
@@ -118,13 +121,17 @@
   <section id="view-result" class="view"></section>
 
   <section id="view-history" class="view">
+    <div class="row tabs" style="margin:0 0 10px">
+      <button class="btn" type="button" data-hist="read">Read all</button>
+      <button class="btn" type="button" data-hist="list">List</button>
+    </div>
+    <p class="small" id="history-msg"></p>
     <div id="history-list"></div>
     <div class="row">
       <button class="btn" id="btn-import" type="button">Import from the old app</button>
       <button class="btn" id="btn-copy" type="button">Copy all as JSON</button>
       <input type="file" id="import-input" accept="application/json,.json" hidden>
     </div>
-    <p class="small" id="history-msg"></p>
   </section>
 
   <section id="view-map" class="view">

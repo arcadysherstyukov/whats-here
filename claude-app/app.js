@@ -44,7 +44,7 @@ function subscribe() {
   db.collection(`data/users/${uid}`).orderBy('ts', 'desc').limit(1000).onSnapshot((snap) => {
     entries.clear();
     for (const d of snap.docs) entries.set(d.id, { ...d.data(), id: d.id });
-    if (!snap.metadata.fromCache) { loaded = true; clearTimeout(timer); $('#history-msg').textContent = ''; }
+    if (!snap.metadata.fromCache) { const first = !loaded; loaded = true; clearTimeout(timer); $('#history-msg').textContent = ''; if (first) setTimeout(sweepPending, 1500); }
     if ($('#view-history').classList.contains('active')) drawHistory();
     if ($('#view-map').classList.contains('active')) map?.update(withPos());
   }, (e) => { clearTimeout(timer); loaded = true; $('#history-msg').textContent = `Saved articles unavailable (${e.code}).`; });
@@ -200,7 +200,7 @@ function renderError(msg, retry) {
   show('result');
 }
 
-async function write({ prompt, images, onStage }) {
+async function write({ prompt, images, onStage, live = true }) {
   if (!sample) throw { code: ready ? 'sampling_disabled' : 'not_ready' };
   const t0 = Date.now();
   const tick = setInterval(() => onStage?.(`${canSearch() ? 'Researching and writing' : 'Writing'}… ${Math.round((Date.now() - t0) / 1000)} s`), 1000);
@@ -208,11 +208,12 @@ async function write({ prompt, images, onStage }) {
     const res = await sample(prompt, {
       ...(images ? { images } : {}), ...(canSearch() ? { webSearch: true } : {}), cache: false,
       onText: ({ text }) => {
+        if (!live) return;
         const a = parseArticle(text);
         if (a.place) $('#live-place') && ($('#live-place').textContent = a.place);
         if (a.headline) $('#live-head') && ($('#live-head').textContent = a.headline);
-        const live = /ARTICLE:/.test(text) ? (text.split(/^ARTICLE:[ \t]*$/m)[1] || '').split(/^FACTS:/m)[0].trim() : '';
-        if (live && $('#live-text')) $('#live-text').textContent = live;
+        const sofar = /ARTICLE:/.test(text) ? (text.split(/^ARTICLE:[ \t]*$/m)[1] || '').split(/^FACTS:/m)[0].trim() : '';
+        if (sofar && $('#live-text')) $('#live-text').textContent = sofar;
       },
     });
     const a = parseArticle(res.text);
@@ -285,30 +286,88 @@ async function toJpeg(file, maxSide, q) {
   return new Promise((r) => c.toBlob(r, 'image/jpeg', q));
 }
 
+// Camera: save the photo first, then let Claude write in the background.
+// The phone can go back in the pocket; whatever isn't finished there is written
+// the next time the page is open anywhere (for example on the computer at home).
+const TAB = `t${Date.now()}${Math.random().toString(36).slice(2, 8)}`;
+const inFlight = new Set();
+
 async function runCamera(file) {
-  if (busy || !file) return;
+  if (!file) return;
   if (!limits?.images) { renderError(friendly({ code: 'images_unavailable' })); return; }
-  busy = true;
-  const ctx = ctxFresh() ? lastCtx : null;
-  let full, thumb;
-  try { [full, thumb] = await Promise.all([toJpeg(file, 1600, 0.85), toJpeg(file, 640, 0.72)]); } catch { full = file; thumb = null; }
-  const thumbUrl = thumb ? URL.createObjectURL(thumb) : null;
-  renderStatus(ctx ? 'Matching your photo with what’s nearby…' : 'Looking at your photo…', thumbUrl);
-  const upload = thumb && assets ? assets.upload(thumb, { type: 'image/jpeg' }).catch(() => null) : Promise.resolve(null);
+  const ctx = ctxFresh(10 * 60000) ? lastCtx : null;
+  let photoBlob;
+  try { photoBlob = await toJpeg(file, 1400, 0.8); } catch { photoBlob = file; }
+  $('#cam-input').value = '';
   const typed = $('#where-input').value.trim();
   const where = ctx ? sourcesToPrompt(ctx) : typed ? `There is no GPS position. The user says they are at: "${typed.slice(0, 300)}".` : 'There is no GPS position. Assume the Netherlands.';
+  const entry = { id: `e${Date.now()}`, ts: Date.now(), mode: 'camera', status: 'pending', pos: ctx?.pos || null, heading: ctx?.heading ?? null,
+    address: ctx?.address || null, photo: null, context: where, chat: [], sourcesJson: ctx ? JSON.stringify(ctx.sources) : '',
+    nearby: ctx ? ctx.sources.map(({ id, name, dist, bearing, rel }) => ({ id, name, dist, bearing, rel })) : [],
+    article: { place: ctx?.address?.street || typed || 'Photo', headline: 'Waiting for Claude to write this', article: '', facts: [], confidence: 'medium', uncertainty_note: '', source_ids: [], links: [] } };
+  const localUrl = URL.createObjectURL(photoBlob);
+  renderQueued(entry, localUrl);
+  if (assets) {
+    try { entry.photo = (await assets.upload(photoBlob, { type: 'image/jpeg' })).id; } catch {}
+  }
+  if (entry.photo) await saveEntry(entry); // safe in Claude before any writing starts
+  else entries.set(entry.id, entry);
+  processEntry(entry, photoBlob).then(() => {
+    const el = $('#queued-' + entry.id);
+    if (el) el.innerHTML = entries.get(entry.id)?.status === 'done'
+      ? `Written ✓ <button class="btn" type="button" id="open-${entry.id}">Read now</button>`
+      : 'Not written yet. It will be finished next time this page is open.';
+    $('#open-' + entry.id)?.addEventListener('click', () => renderArticle(entries.get(entry.id)));
+  });
+}
+
+function renderQueued(entry, url) {
+  $('#view-result').innerHTML = `<div class="card"><img class="photo" src="${esc(url)}" alt="Your photo">
+    <p class="place">Saved ✓</p><h2>Claude is writing about this photo</h2>
+    <p class="meta">You don’t need to wait. Read it on your computer under Saved, or here when it’s ready.</p>
+    <div class="status" id="queued-${esc(entry.id)}"><div class="spinner"></div><span>Writing…</span></div>
+    <div class="row"><button class="btn primary" type="button" id="btn-another">📷 Take another</button><button class="btn" type="button" id="btn-home2">Home</button></div></div>`;
+  $('#btn-another').onclick = () => $('#cam-input').click();
+  $('#btn-home2').onclick = () => show('home');
+  show('result');
+}
+
+async function processEntry(entry, blob) {
+  if (inFlight.has(entry.id) || !sample) return;
+  inFlight.add(entry.id);
   try {
-    const a = await write({ prompt: `${RULES}\n\n${where}\n\nTASK: ${CAMERA_RULES}`, images: [full], onStage: (m) => $('#status-text') && ($('#status-text').textContent = m) });
-    const up = await upload;
-    const pos = ctx ? ctx.pos : a.approx ? { ...a.approx, acc: null, approx: true } : null;
-    const entry = { id: `e${Date.now()}`, ts: Date.now(), mode: 'camera', pos, heading: ctx?.heading ?? null, address: ctx?.address || null,
-      photo: up?.id || null, article: a, context: ctx ? sourcesToPrompt(ctx) : where, chat: [],
-      nearby: ctx ? ctx.sources.map(({ id, name, dist, bearing, rel }) => ({ id, name, dist, bearing, rel })) : [] };
+    if (db && uid && entry.photo) { // only one device writes a given photo
+      const lease = await db.doc(`data/users/${uid}/${entry.id}`).acquire({ holder: TAB, ttlMs: 240000 }).catch(() => ({ acquired: true }));
+      if (!lease.acquired) return;
+    }
+    if (!blob && entry.photo) blob = await (await fetch(`/_blob/${entry.photo}`)).blob();
+    if (!blob) return;
+    const a = await write({ prompt: `${RULES}\n\n${entry.context}\n\nTASK: ${CAMERA_RULES}`, images: [blob], live: false });
+    const cur = { ...(entries.get(entry.id) || entry) };
+    if (!cur.pos && a.approx) cur.pos = { ...a.approx, acc: null, approx: true };
     delete a.approx;
-    busy = false;
-    await finish(entry, ctx);
-  } catch (e) { busy = false; renderError(friendly(e), () => runCamera(file)); }
-  finally { $('#cam-input').value = ''; }
+    let srcs = []; try { srcs = cur.sourcesJson ? JSON.parse(cur.sourcesJson) : []; } catch {}
+    a.links = buildLinks(a, { sources: srcs });
+    delete a.web;
+    cur.article = a; cur.status = 'done'; delete cur.error;
+    await saveEntry(cur);
+  } catch (e) {
+    const cur = entries.get(entry.id);
+    if (cur && e?.code !== 'rate_limited') { cur.error = friendly(e); if (cur.photo) saveEntry(cur); }
+  } finally { inFlight.delete(entry.id); }
+}
+
+// Finish photos that were saved but not written (phone locked, no signal, closed Claude).
+let sweeping = false;
+async function sweepPending() {
+  if (sweeping || !sample || !limits?.images) return;
+  sweeping = true;
+  try {
+    const pending = [...entries.values()].filter((e) => e.status === 'pending' && e.photo && !e.error && !inFlight.has(e.id) && Date.now() - e.ts > 60000)
+      .sort((a, b) => a.ts - b.ts);
+    if ($('#view-history').classList.contains('active')) drawHistory();
+    for (const e of pending.slice(0, 10)) await processEntry(e);
+  } finally { sweeping = false; if ($('#view-history').classList.contains('active')) drawHistory(); }
 }
 
 // ---------- read aloud ----------
@@ -355,6 +414,8 @@ function renderArticle(entry, { live } = {}) {
     <h2>${esc(a.headline)}</h2>
     <div class="meta">${meta}</div>
     ${a.uncertainty_note ? `<p class="note">${esc(a.uncertainty_note)}</p>` : ''}
+    ${entry.status === 'pending' ? `<p class="note">${esc(entry.error || 'Claude hasn’t written this yet. It is finished automatically while this page is open.')}</p>
+      <button class="btn primary" id="btn-write" type="button">Write it now</button>` : ''}
     <p class="article">${esc(a.article)}</p>
     ${a.facts?.length ? `<ul class="facts">${a.facts.map((f) => `<li>${esc(f)}</li>`).join('')}</ul>` : ''}
     <div class="row">
@@ -377,6 +438,12 @@ function renderArticle(entry, { live } = {}) {
       `<button type="button" data-id="${esc(n.id)}">${esc(n.name)} <span>· ${esc(n.dist)} m ${compass8(n.bearing)}${n.rel ? ` (${esc(n.rel)})` : ''}</span></button>`).join('')}</div>` : ''}
     <p class="small">${live ? 'Saved ✓ · ' : ''}Written by Claude${entry.mode === 'here' || entry.context?.startsWith('USER POSITION') ? ' from Wikipedia, Wikidata and the Dutch monument register' : ''}. Check the links for details.</p>
   </article>`;
+  $('#btn-write')?.addEventListener('click', async (ev) => {
+    ev.target.disabled = true; ev.target.textContent = 'Writing…';
+    const cur = entries.get(entry.id) || entry; delete cur.error;
+    await processEntry(cur);
+    renderArticle(entries.get(entry.id) || cur);
+  });
   $('#btn-listen').onclick = () => (isSpeaking() ? stopSpeaking() : speak(articleSpeech(a)));
   const del = $('#btn-delete');
   del.onclick = async () => {
@@ -455,12 +522,45 @@ function setupChat(entry) {
 }
 
 // ---------- saved list ----------
+let histMode = ls.get('wh.histmode', matchMedia('(min-width: 900px)').matches ? 'read' : 'list');
+const dayKey = (ts) => new Date(ts).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+function feedCard(e) {
+  const a = e.article || {};
+  const pending = e.status === 'pending';
+  return `<article class="card feed">
+    ${e.photo ? `<img class="photo" src="/_blob/${esc(e.photo)}" alt="Your photo" loading="lazy" onerror="this.remove()">` : ''}
+    <p class="place">${esc(a.place)} · ${new Date(e.ts).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}</p>
+    <h2>${esc(a.headline)}</h2>
+    ${pending ? `<p class="note">${esc(e.error || 'Waiting for Claude. It is written automatically while this page is open.')}</p>` : ''}
+    ${a.uncertainty_note ? `<p class="note">${esc(a.uncertainty_note)}</p>` : ''}
+    <p class="article">${esc(a.article)}</p>
+    ${a.facts?.length ? `<ul class="facts">${a.facts.map((f) => `<li>${esc(f)}</li>`).join('')}</ul>` : ''}
+    ${a.links?.length ? `<div class="links">${a.links.slice(0, 4).map((l) => `<a href="${esc(safeUrl(l.url))}" target="_blank" rel="noopener">${esc(l.label)} ↗</a>`).join('')}</div>` : ''}
+    <div class="row"><button class="btn" type="button" data-open="${esc(e.id)}">${pending ? 'Open' : e.chat?.length ? `Questions (${e.chat.filter((m) => m.role === 'user').length})` : 'Ask a question'}</button></div>
+  </article>`;
+}
 function drawHistory() {
   const list = [...entries.values()].sort((a, b) => b.ts - a.ts);
-  $('#history-list').innerHTML = list.length ? list.map((e) => `<button class="hist" type="button" data-id="${esc(e.id)}">
+  document.querySelectorAll('[data-hist]').forEach((b) => b.classList.toggle('on', b.dataset.hist === histMode));
+  const waiting = list.filter((e) => e.status === 'pending').length;
+  $('#history-msg').textContent = waiting ? `${waiting} photo${waiting === 1 ? '' : 's'} waiting for Claude${sweeping ? ' · writing now…' : ''}.` : '';
+  if (!list.length) { $('#history-list').innerHTML = `<p class="hint">${loaded ? 'Nothing saved yet. Every article is saved here automatically.' : 'Loading…'}</p>`; return; }
+  if (histMode === 'read') {
+    let html = '', day = '';
+    for (const e of list) {
+      const d = dayKey(e.ts);
+      if (d !== day) { day = d; const towns = [...new Set(list.filter((x) => dayKey(x.ts) === d).map((x) => x.address?.city).filter(Boolean))];
+        html += `<h3 class="day">${esc(d)}${towns.length ? ` · ${esc(towns.join(', '))}` : ''}</h3>`; }
+      html += feedCard(e);
+    }
+    $('#history-list').innerHTML = html;
+    document.querySelectorAll('[data-open]').forEach((b) => (b.onclick = () => { const e = entries.get(b.dataset.open); if (e) renderArticle(e); }));
+    return;
+  }
+  $('#history-list').innerHTML = list.map((e) => `<button class="hist" type="button" data-id="${esc(e.id)}">
       ${e.photo ? `<img src="/_blob/${esc(e.photo)}" alt="" loading="lazy">` : `<div class="ph">${e.mode === 'camera' ? '📷' : e.mode === 'typed' ? '✎' : '📍'}</div>`}
-      <div><b>${esc(e.article?.headline)}</b><span>${esc(e.article?.place)} · ${new Date(e.ts).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}</span></div>
-    </button>`).join('') : `<p class="hint">${loaded ? 'Nothing saved yet. Every article is saved here automatically.' : 'Loading…'}</p>`;
+      <div><b>${esc(e.article?.headline)}</b><span>${e.status === 'pending' ? 'Waiting for Claude · ' : ''}${esc(e.article?.place)} · ${new Date(e.ts).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}</span></div>
+    </button>`).join('');
   document.querySelectorAll('.hist').forEach((b) => (b.onclick = () => { const e = entries.get(b.dataset.id); if (e) renderArticle(e); }));
 }
 function openHistory() { drawHistory(); show('history'); }
@@ -532,7 +632,7 @@ function drawCaps() {
 }
 
 // ---------- wiring ----------
-$('#btn-cam').onclick = () => { if (!busy) $('#cam-input').click(); };
+$('#btn-cam').onclick = () => $('#cam-input').click();
 $('#cam-input').onchange = (e) => runCamera(e.target.files?.[0]);
 $('#where-form').onsubmit = (e) => { e.preventDefault(); runTyped($('#where-input').value); };
 $('#nav-home').onclick = () => show('home');
@@ -542,6 +642,8 @@ $('#nav-settings').onclick = () => { drawCaps(); show('settings'); };
 document.querySelectorAll('[data-fit]').forEach((b) => (b.onclick = () => map?.fit(b.dataset.fit)));
 $('#zoom-in').onclick = () => map?.zoom(0.5);
 $('#zoom-out').onclick = () => map?.zoom(2);
+document.querySelectorAll('[data-hist]').forEach((b) => (b.onclick = () => { histMode = b.dataset.hist; ls.set('wh.histmode', histMode); drawHistory(); }));
+addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && loaded) sweepPending(); });
 $('#btn-import').onclick = () => $('#import-input').click();
 $('#import-input').onchange = async (e) => { const f = e.target.files?.[0]; if (f) await importFile(f); e.target.value = ''; };
 $('#btn-copy').onclick = async () => {
